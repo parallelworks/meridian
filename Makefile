@@ -130,7 +130,7 @@ DOCKER := env -u GODEBUG docker
 SLURM_ACCOUNTING ?= 0
 SLURM_IMAGE_BUILT ?= 0
 SLURM_TESTFLAGS ?=
-SLURM_TESTS := backend/slurm:^TestLive backend/batch:^TestLive
+SLURM_TESTS := backend/slurm:^TestLive backend/batch:^TestLive cmd/meridian:^TestSlurmLive
 .PHONY: test-slurm
 test-slurm: ## Run the slurm backend's tests against a real Slurm cluster, in Docker; SLURM_ACCOUNTING=1 with accounting
 	@if ! command -v docker >/dev/null || ! $(DOCKER) info >/dev/null 2>&1; then \

@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -138,4 +139,25 @@ func Resume(t testing.TB) {
 		}
 		time.Sleep(time.Second) //nolint:forbidigo // Slurm's state, which nothing signals
 	}
+}
+
+// CancelJobs has every job of the user's cancelled as the test ends, and
+// waits until none is left that holds the node.
+func CancelJobs(t testing.TB) {
+	t.Helper()
+	uid := strconv.Itoa(os.Getuid())
+	t.Cleanup(func() {
+		command(t, "scancel", "--user="+uid)
+		deadline := time.Now().Add(time.Minute)
+		for {
+			left := strings.TrimSpace(command(t, "squeue", "--noheader", "--user="+uid, "--states=PENDING,RUNNING,COMPLETING", "--format=%i"))
+			if left == "" {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the jobs %s are still there a minute after they were cancelled", strings.Fields(left))
+			}
+			time.Sleep(time.Second) //nolint:forbidigo // Slurm's state, which nothing signals
+		}
+	})
 }
