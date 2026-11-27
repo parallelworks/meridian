@@ -106,6 +106,80 @@ test-openssh: ## Run the ssh backend's tests against OpenSSH's sshd, which SSHD 
 	echo "$(FIPS) MERIDIAN_TEST_SSHD=$(SSHD) go test $(TESTTAGS) -count=1 -run '$(OPENSSH_TESTS)' ./internal/opensshtest ./backend/ssh/... ./cmd/meridian" && \
 	$(FIPS) MERIDIAN_TEST_SSHD=$(SSHD) go test $(TESTTAGS) -count=1 -run '$(OPENSSH_TESTS)' ./internal/opensshtest ./backend/ssh/... ./cmd/meridian
 
+# test-slurm runs the tests that check the slurm backend against a real
+# Slurm cluster: Ubuntu 24.04's Slurm 23.11, one node, n1, in a container
+# of the image internal/slurmtest/testdata describes, built here, or taken
+# as it is already loaded where SLURM_IMAGE_BUILT is 1, as CI loads it
+# from its cache. The container is privileged, in a cgroup namespace of
+# its own, so that Slurm can limit each job's memory in a cgroup of its
+# own, as the out-of-memory test needs. The tests' binaries are built
+# here, as this user, and run in the container as its user alice, who has
+# this user's uid and gid, from their packages' directories in the
+# repository, which is mounted read-only, with MERIDIAN_TEST_SLURM set,
+# which they skip without (internal/slurmtest). SLURM_ACCOUNTING=1 has the
+# cluster keep accounting, with slurmdbd; and SLURM_TESTFLAGS are the
+# binaries' flags, as -test.v. Where there is no Docker, it says so and
+# skips them, except in CI, which must run them. The container goes as
+# the target ends, with the cluster's logs shown first where a test
+# failed. SLURM_TESTS are each one's package's directory and the tests of
+# it that need the cluster.
+SLURM_IMAGE := meridian-test-slurm
+# Docker's command and its plugins, as buildx, are Go programs, which the
+# FIPS mode exported above isn't for: buildx doesn't start in it.
+DOCKER := env -u GODEBUG docker
+SLURM_ACCOUNTING ?= 0
+SLURM_IMAGE_BUILT ?= 0
+SLURM_TESTFLAGS ?=
+SLURM_TESTS := backend/slurm:^TestLive
+.PHONY: test-slurm
+test-slurm: ## Run the slurm backend's tests against a real Slurm cluster, in Docker; SLURM_ACCOUNTING=1 with accounting
+	@if ! command -v docker >/dev/null || ! $(DOCKER) info >/dev/null 2>&1; then \
+		echo "test-slurm: no Docker to run a Slurm cluster in"; \
+		if [ -n "$$CI" ]; then exit 1; fi; \
+		echo "test-slurm: skipped"; exit 0; \
+	fi && \
+	case "$(SLURM_ACCOUNTING)" in 0|1) ;; *) echo "test-slurm: SLURM_ACCOUNTING is 0 or 1, not $(SLURM_ACCOUNTING)"; exit 1;; esac && \
+	if [ "$(SLURM_IMAGE_BUILT)" != 1 ]; then \
+		echo "docker build -t $(SLURM_IMAGE) internal/slurmtest/testdata"; \
+		$(DOCKER) build -q -t $(SLURM_IMAGE) internal/slurmtest/testdata >/dev/null || exit 1; \
+	fi && \
+	bin=$$(mktemp -d) && name=$(SLURM_IMAGE)-$$$$ && \
+	trap '$(DOCKER) rm -f "$$name" >/dev/null 2>&1; rm -rf "$$bin"' EXIT && \
+	for t in $(SLURM_TESTS); do \
+		pkg=$${t%:*}; \
+		echo "$(FIPS) go test $(TESTTAGS) -c -o $$bin/$${pkg//\//-}.test ./$$pkg"; \
+		$(FIPS) go test $(TESTTAGS) -c -o "$$bin/$${pkg//\//-}.test" "./$$pkg" || exit 1; \
+	done && \
+	echo "docker run --privileged --cgroupns=private --hostname n1 $(SLURM_IMAGE), with accounting $(SLURM_ACCOUNTING)" && \
+	$(DOCKER) run -d --name "$$name" --privileged --cgroupns=private --hostname n1 \
+		-e TEST_UID="$$(id -u)" -e TEST_GID="$$(id -g)" -e ACCOUNTING=$(SLURM_ACCOUNTING) \
+		-v "$$bin:/meridian-tests:ro" -v "$(CURDIR):/meridian:ro" $(SLURM_IMAGE) >/dev/null || exit 1; \
+	for i in $$(seq 180); do \
+		if [ "$$($(DOCKER) inspect -f '{{.State.Running}}' "$$name")" != true ]; then \
+			echo "test-slurm: the cluster didn't start:"; $(DOCKER) logs "$$name" 2>&1 | tail -n 30; exit 1; \
+		fi; \
+		$(DOCKER) exec "$$name" test -e /run/meridian-slurm/ready && break; \
+		if [ $$i = 180 ]; then echo "test-slurm: the cluster isn't ready after 3 minutes:"; $(DOCKER) logs "$$name" 2>&1 | tail -n 30; exit 1; fi; \
+		sleep 1; \
+	done && \
+	for t in $(SLURM_TESTS); do \
+		pkg=$${t%:*}; run=$${t#*:}; \
+		echo "cd $$pkg && $${pkg//\//-}.test -test.run '$$run'$(if $(SLURM_TESTFLAGS), $(SLURM_TESTFLAGS)), as alice in the cluster"; \
+		out=$$($(DOCKER) exec -u alice -w "/meridian/$$pkg" -e HOME=/home/alice -e CI \
+			-e MERIDIAN_TEST_SLURM=1 -e MERIDIAN_TEST_SLURM_ACCOUNTING=$(SLURM_ACCOUNTING) -e GODEBUG="$$GODEBUG" \
+			"$$name" "/meridian-tests/$${pkg//\//-}.test" -test.run "$$run" -test.timeout 30m $(SLURM_TESTFLAGS) 2>&1); status=$$?; \
+		printf '%s\n' "$$out"; \
+		if [ $$status = 0 ] && grep -qF 'testing: warning: no tests to run' <<<"$$out"; then \
+			echo "test-slurm: $$pkg has no tests that match $$run"; status=1; \
+		fi; \
+		if [ $$status != 0 ]; then \
+			for log in slurmctld slurmd slurmdbd; do \
+				echo "--- the cluster's $$log.log:"; $(DOCKER) exec "$$name" tail -n 200 "/var/log/slurm/$$log.log" 2>/dev/null; \
+			done; \
+			exit 1; \
+		fi; \
+	done
+
 # test-sessions runs the tests of who has the port a session's service is
 # at, and of serving sessions, which CI runs on macOS too: elsewhere, the
 # parser of macOS's list of TCP sockets meets only fixtures, made from its

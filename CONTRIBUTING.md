@@ -33,6 +33,7 @@ make fmt    # format Go code
 make test                      # all tests
 make test-race                 # all tests, with the race detector
 make test-openssh              # the ssh backend's tests, against OpenSSH's sshd
+make test-slurm                # the slurm backend's tests, against a real Slurm cluster
 GOFIPS140=certified go test -run TestName ./...    # one test
 ```
 
@@ -40,6 +41,14 @@ The ssh backend's tests run against an SSH server in the test's process.
 `make test-openssh` runs them against OpenSSH's sshd too, as CI does: each
 test starts the sshd that `SSHD` names, `/usr/sbin/sshd` by default, as you,
 on a port of the loopback interface, with keys and a config of its own.
+
+The slurm backend's tests run against a fake Slurm cluster, which runs
+each job on this machine (`internal/schedtest`). `make test-slurm` runs the
+tests that need a real one, as CI does: it builds a one-node Slurm cluster's
+image (`internal/slurmtest/testdata`), starts it in a privileged Docker
+container, and runs the tests there, as a user with your uid. `make
+test-slurm SLURM_ACCOUNTING=1` runs them again on a cluster that keeps
+accounting, and `SLURM_TESTFLAGS=-test.v` shows each test.
 
 Tests run in FIPS 140-3 mode: `GODEBUG=fips140=only` comes from `go.mod`, and
 `make` builds against the certified module (`GOFIPS140=certified`), as releases
