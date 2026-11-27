@@ -120,8 +120,8 @@ test-openssh: ## Run the ssh backend's tests against OpenSSH's sshd, which SSHD 
 # cluster keep accounting, with slurmdbd; and SLURM_TESTFLAGS are the
 # binaries' flags, as -test.v. Where there is no Docker, it says so and
 # skips them, except in CI, which must run them. The container goes as
-# the target ends, with the cluster's logs shown first where a test
-# failed. SLURM_TESTS are each one's package's directory and the tests of
+# the target ends, with the cluster's logs shown before the tests' output
+# where a test failed. SLURM_TESTS are each one's package's directory and the tests of
 # it that need the cluster.
 SLURM_IMAGE := meridian-test-slurm
 # Docker's command and its plugins, as buildx, are Go programs, which the
@@ -130,7 +130,7 @@ DOCKER := env -u GODEBUG docker
 SLURM_ACCOUNTING ?= 0
 SLURM_IMAGE_BUILT ?= 0
 SLURM_TESTFLAGS ?=
-SLURM_TESTS := backend/slurm:^TestLive
+SLURM_TESTS := backend/slurm:^TestLive backend/batch:^TestLive
 .PHONY: test-slurm
 test-slurm: ## Run the slurm backend's tests against a real Slurm cluster, in Docker; SLURM_ACCOUNTING=1 with accounting
 	@if ! command -v docker >/dev/null || ! $(DOCKER) info >/dev/null 2>&1; then \
@@ -168,16 +168,17 @@ test-slurm: ## Run the slurm backend's tests against a real Slurm cluster, in Do
 		out=$$($(DOCKER) exec -u alice -w "/meridian/$$pkg" -e HOME=/home/alice -e CI \
 			-e MERIDIAN_TEST_SLURM=1 -e MERIDIAN_TEST_SLURM_ACCOUNTING=$(SLURM_ACCOUNTING) -e GODEBUG="$$GODEBUG" \
 			"$$name" "/meridian-tests/$${pkg//\//-}.test" -test.run "$$run" -test.timeout 30m $(SLURM_TESTFLAGS) 2>&1); status=$$?; \
-		printf '%s\n' "$$out"; \
 		if [ $$status = 0 ] && grep -qF 'testing: warning: no tests to run' <<<"$$out"; then \
-			echo "test-slurm: $$pkg has no tests that match $$run"; status=1; \
+			out+=$$'\n'"test-slurm: $$pkg has no tests that match $$run"; status=1; \
 		fi; \
 		if [ $$status != 0 ]; then \
 			for log in slurmctld slurmd slurmdbd; do \
-				echo "--- the cluster's $$log.log:"; $(DOCKER) exec "$$name" tail -n 200 "/var/log/slurm/$$log.log" 2>/dev/null; \
+				echo "--- the cluster's $$log.log:"; $(DOCKER) exec "$$name" tail -n 100 "/var/log/slurm/$$log.log" 2>/dev/null; \
 			done; \
-			exit 1; \
+			echo "--- the tests:"; \
 		fi; \
+		printf '%s\n' "$$out"; \
+		if [ $$status != 0 ]; then exit 1; fi; \
 	done
 
 # test-sessions runs the tests of who has the port a session's service is

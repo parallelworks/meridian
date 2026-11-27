@@ -1,16 +1,23 @@
 package slurm
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/parallelworks/meridian/backend"
+	"github.com/parallelworks/meridian/backend/batch"
 	"github.com/parallelworks/meridian/internal/slurmtest"
 )
 
 // The TestLive tests run Slurm's own commands, of make test-slurm's
 // cluster (internal/slurmtest), and check what the backend reads of what
-// they print.
+// they print. They run one at a time: they share the cluster's one node.
 
 // TestLiveInfo checks what Info reads of scontrol show config: the
 // release, 23.11, the cluster's name, its controller, and whether it keeps
@@ -29,5 +36,221 @@ func TestLiveInfo(t *testing.T) {
 	}
 	if info.FirstPort != 0 || info.LastPort != 0 {
 		t.Errorf("Info says the ports are %d-%d, of a cluster without SrunPortRange", info.FirstPort, info.LastPort)
+	}
+}
+
+// TestLivePartition checks what Partition reads of scontrol show
+// partition: debug, the default, of 30 minutes, short, of one, both up,
+// and neither with a default time; and none of a name the cluster
+// doesn't have.
+func TestLivePartition(t *testing.T) {
+	slurmtest.Required(t)
+	s := &Scheduler{}
+	debug := batch.Partition{Name: "debug", State: "UP", Up: true, MaxSeconds: 30 * 60}
+	for name, want := range map[string]batch.Partition{
+		"debug": debug, "": debug,
+		"short": {Name: "short", State: "UP", Up: true, MaxSeconds: 60},
+	} {
+		if p, found, err := s.Partition(t.Context(), name); err != nil || !found || p != want {
+			t.Errorf("Partition(%q) is %+v, %v, %v, want %+v", name, p, found, err, want)
+		}
+	}
+	if p, found, err := s.Partition(t.Context(), "nosuch"); err != nil || found {
+		t.Errorf("Partition(nosuch) is %+v, %v, %v", p, found, err)
+	}
+}
+
+// liveName returns a name for a job of the test's that no other job has.
+func liveName(what string) string {
+	return "meridian-live-" + what + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+}
+
+// liveSubmit submits a job of the test's, named name, which runs script,
+// on the debug partition, for two minutes, with cpus CPUs, or the
+// partition's default for 0, as the driver submits one, from a directory
+// of its own; and returns its ID and its directory. The job is cancelled
+// as the test ends, if it hasn't.
+func liveSubmit(t *testing.T, s *Scheduler, name, script string, cpus int64) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	id, err := s.Submit(t.Context(), &batch.Job{
+		Name: name, Dir: dir, Script: []byte("#!/bin/sh\n" + script), Environ: append(os.Environ(), "LIVE_VAR=live value"),
+		WalltimeSeconds: 90, Resources: backend.Resources{MilliCPU: cpus * 1000},
+		Settings: &batch.Settings{Partition: "debug"}, Cluster: slurmtest.Cluster,
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Cancel(context.WithoutCancel(t.Context()), id) })
+	return id, dir
+}
+
+// release has a job that waits for its directory's release file go on.
+func release(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// jobOutput returns what the job of the directory dir wrote, but for what
+// slurmstepd adds as each step ends in make test-slurm's container: that
+// it couldn't move itself to the root cgroup, which, being the cgroup
+// namespace's root and not the machine's, can't hold a process while its
+// children have controllers.
+func jobOutput(t *testing.T, dir string) string {
+	t.Helper()
+	out, err := os.ReadFile(filepath.Join(dir, batch.OutFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for line := range strings.Lines(string(out)) {
+		if !strings.HasPrefix(line, "slurmstepd-"+slurmtest.Node+": error: ") || !strings.Contains(line, "/sys/fs/cgroup/cgroup.procs") && !strings.Contains(line, "init root cgroup") {
+			b.WriteString(line)
+		}
+	}
+	return b.String()
+}
+
+// waitRelease is a script's line that waits for its release file.
+const waitRelease = "while [ ! -e release ]; do sleep 0.2; done\n"
+
+// TestLiveSubmit checks a job submitted as the driver submits one, as it
+// goes: the job runs in its directory, with the environment it was
+// submitted with, its output in the directory's out, its time limit and
+// its CPUs as asked; and Statuses says what squeue does of it, and of
+// another that waits for the first's CPUs, queued, running and completed;
+// and Named finds both by their names, and nothing of a name no job has.
+func TestLiveSubmit(t *testing.T) {
+	slurmtest.Required(t)
+	s := &Scheduler{}
+	first, second := liveName("first"), liveName("second")
+	a, dirA := liveSubmit(t, s, first, "echo job $SLURM_JOB_ID in $PWD with $LIVE_VAR on $SLURM_CPUS_ON_NODE CPUs\n"+waitRelease, 2)
+	slurmtest.WaitState(t, a, 2*time.Minute, "RUNNING")
+	b, dirB := liveSubmit(t, s, second, "echo second\n", 1)
+	// The second waits for the first's CPUs; without accounting, 23.11 says
+	// it waits for InvalidAccount (testdata/23.11.4's 07a), which isn't
+	// one that never clears there.
+	slurmtest.WaitState(t, b, time.Minute, "PENDING")
+	got, err := s.Statuses(t.Context(), []string{a, b, "999999"}, slurmtest.Accounting())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[a] != (batch.JobStatus{State: backend.Running}) {
+		t.Errorf("Statuses is %+v", got)
+	}
+	if st := got[b]; st.State != backend.Queued || st.Reason == "" || st.Stuck {
+		t.Errorf("the job that waits is %+v", st)
+	}
+	named, err := s.Named(t.Context(), []string{first, second, liveName("none")}, slurmtest.Accounting())
+	if err != nil || len(named) != 2 || !slices.Equal(named[first], []string{a}) || !slices.Equal(named[second], []string{b}) {
+		t.Errorf("Named is %v, %v", named, err)
+	}
+	limit := slurmtest.Scontrol(t, "--oneliner", "show", "job", a)
+	for _, want := range []string{"TimeLimit=00:02:00", "NumCPUs=2", "Partition=debug", "JobName=" + first} {
+		if !strings.Contains(limit, want) {
+			t.Errorf("scontrol shows the job without %s: %s", want, limit)
+		}
+	}
+	release(t, dirA)
+	slurmtest.WaitState(t, a, time.Minute, "COMPLETED")
+	slurmtest.WaitState(t, b, 2*time.Minute, "COMPLETED")
+	got, err = s.Statuses(t.Context(), []string{a, b}, slurmtest.Accounting())
+	exited := batch.JobStatus{State: backend.Dead, End: backend.EndExited}
+	if err != nil || got[a] != exited || got[b] != exited {
+		t.Errorf("Statuses of the jobs that completed is %+v, %v", got, err)
+	}
+	if out, want := jobOutput(t, dirA), "job "+a+" in "+dirA+" with live value on 2 CPUs\n"; out != want {
+		t.Errorf("the job wrote %q, want %q", out, want)
+	}
+	if out := jobOutput(t, dirB); out != "second\n" {
+		t.Errorf("the second job wrote %q", out)
+	}
+}
+
+// TestLiveCancel checks that Cancel cancels a job that runs, which
+// Statuses then says is dead, cancelled; and that cancelling it again, or
+// a job the cluster doesn't know, is no error.
+func TestLiveCancel(t *testing.T) {
+	slurmtest.Required(t)
+	s := &Scheduler{}
+	id, _ := liveSubmit(t, s, liveName("cancel"), "sleep 300\n", 0)
+	slurmtest.WaitState(t, id, 2*time.Minute, "RUNNING")
+	if err := s.Cancel(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	slurmtest.WaitState(t, id, time.Minute, "CANCELLED")
+	got, err := s.Statuses(t.Context(), []string{id}, slurmtest.Accounting())
+	if want := (batch.JobStatus{State: backend.Dead, End: backend.EndExited, Cancelled: true}); err != nil || got[id] != want {
+		t.Errorf("Statuses of the cancelled job is %+v, %v, want %+v", got, err, want)
+	}
+	for _, again := range []string{id, "999999"} {
+		if err := s.Cancel(t.Context(), again); err != nil {
+			t.Errorf("Cancel(%s): %v", again, err)
+		}
+	}
+}
+
+// TestLiveAccounting checks what is said of jobs once squeue no longer
+// lists them, MinJobAge (30 seconds) after they ended: Statuses has
+// nothing of them; and, where the cluster keeps accounting, Accounting
+// says how each ended, as sacct does, one that completed, one that failed
+// and one cancelled, and Named finds them in it; where it doesn't, Named
+// finds nothing.
+func TestLiveAccounting(t *testing.T) {
+	slurmtest.Required(t)
+	s := &Scheduler{}
+	names := []string{liveName("exit0"), liveName("exit3"), liveName("cancelled")}
+	ok, _ := liveSubmit(t, s, names[0], "exit 0\n", 0)
+	failed, _ := liveSubmit(t, s, names[1], "exit 3\n", 0)
+	cancelled, _ := liveSubmit(t, s, names[2], "sleep 300\n", 0)
+	slurmtest.WaitState(t, cancelled, 2*time.Minute, "RUNNING")
+	if err := s.Cancel(t.Context(), cancelled); err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{ok, failed, cancelled}
+	slurmtest.WaitState(t, ok, time.Minute, "COMPLETED")
+	slurmtest.WaitState(t, failed, time.Minute, "FAILED")
+	slurmtest.WaitState(t, cancelled, time.Minute, "CANCELLED")
+	deadline := time.Now().Add(3 * time.Minute)
+	for {
+		got, err := s.Statuses(t.Context(), ids, slurmtest.Accounting())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("squeue still lists %+v, three minutes after they ended", got)
+		}
+		time.Sleep(time.Second) //nolint:forbidigo // Slurm's state, which nothing signals
+	}
+	named, err := s.Named(t.Context(), names, slurmtest.Accounting())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slurmtest.Accounting() {
+		if len(named) != 0 {
+			t.Errorf("Named, without accounting, found %v of jobs squeue no longer lists", named)
+		}
+		return
+	}
+	for i, name := range names {
+		if !slices.Equal(named[name], []string{ids[i]}) {
+			t.Errorf("Named found %v of %s, job %s", named[name], name, ids[i])
+		}
+	}
+	got, err := s.Accounting(t.Context(), append(ids, "999999"))
+	exited := batch.JobStatus{State: backend.Dead, End: backend.EndExited}
+	want := map[string]batch.JobStatus{ok: exited, failed: exited, cancelled: {State: backend.Dead, End: backend.EndExited, Cancelled: true}}
+	if err != nil || len(got) != len(want) {
+		t.Fatalf("Accounting is %+v, %v, want %+v", got, err, want)
+	}
+	for id, st := range want {
+		if got[id] != st {
+			t.Errorf("Accounting of job %s is %+v, want %+v", id, got[id], st)
+		}
 	}
 }
