@@ -167,7 +167,7 @@ test-slurm: ## Run the slurm backend's tests against a real Slurm cluster, in Do
 		echo "cd $$pkg && $${pkg//\//-}.test -test.run '$$run'$(if $(SLURM_TESTFLAGS), $(SLURM_TESTFLAGS)), as alice in the cluster"; \
 		out=$$($(DOCKER) exec -u alice -w "/meridian/$$pkg" -e HOME=/home/alice -e CI \
 			-e MERIDIAN_TEST_SLURM=1 -e MERIDIAN_TEST_SLURM_ACCOUNTING=$(SLURM_ACCOUNTING) -e GODEBUG="$$GODEBUG" \
-			"$$name" "/meridian-tests/$${pkg//\//-}.test" -test.run "$$run" -test.timeout 30m $(SLURM_TESTFLAGS) 2>&1); status=$$?; \
+			"$$name" "/meridian-tests/$${pkg//\//-}.test" -test.run "$$run" -test.timeout 15m $(SLURM_TESTFLAGS) 2>&1); status=$$?; \
 		if [ $$status = 0 ] && grep -qF 'testing: warning: no tests to run' <<<"$$out"; then \
 			out+=$$'\n'"test-slurm: $$pkg has no tests that match $$run"; status=1; \
 		fi; \
