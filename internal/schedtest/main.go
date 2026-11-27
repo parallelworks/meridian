@@ -314,7 +314,8 @@ func (s *State) squeue(args []string, out, errOut io.Writer) (int, error) {
 	return 0, nil
 }
 
-// format writes j as squeue's format does, for %i, %j, %T, %r, %S and %e.
+// format writes j as squeue's format does, for %i, %j, %T, %r, %S, %e
+// and %l.
 func (s *State) format(j *Job, format string) (string, error) {
 	var b strings.Builder
 	for i := 0; i < len(format); i++ {
@@ -344,6 +345,8 @@ func (s *State) format(j *Job, format string) (string, error) {
 			} else {
 				b.WriteString(timeFormat(end))
 			}
+		case 'l':
+			b.WriteString(s.limitFormat(j))
 		default:
 			return "", errUsage{format}
 		}
@@ -370,6 +373,25 @@ func (s *State) endTime(j *Job) time.Time {
 		return time.Time{}
 	}
 	return j.Start.Add(s.timeLimit(j))
+}
+
+// limitFormat writes j's time limit as squeue's %l does, as the fake's
+// minutes last: [days-]hours:minutes:seconds, without hours under one, as
+// 1:00 for a minute; or UNLIMITED for a job without one.
+func (s *State) limitFormat(j *Job) string {
+	d := s.timeLimit(j)
+	if d == 365*24*time.Hour {
+		return "UNLIMITED"
+	}
+	secs := int64(d / time.Second)
+	days, h, m, sec := secs/86400, secs/3600%24, secs/60%60, secs%60
+	switch {
+	case days > 0:
+		return fmt.Sprintf("%d-%02d:%02d:%02d", days, h, m, sec)
+	case h > 0:
+		return fmt.Sprintf("%d:%02d:%02d", h, m, sec)
+	}
+	return fmt.Sprintf("%d:%02d", m, sec)
 }
 
 // timeLimit is how long j may run, as the fake's minutes last, or

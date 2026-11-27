@@ -62,6 +62,9 @@ type batchSystem struct {
 	relayWait, relayFresh time.Duration
 	// tokenWait is how long the worker has to ask for its token.
 	tokenWait time.Duration
+	// endWait is how long the scheduler is asked, as the first signal
+	// comes, when the allocation ends by its time limit then.
+	endWait time.Duration
 }
 
 // systemBatch is the system's own.
@@ -77,6 +80,10 @@ var systemBatch = batchSystem{
 	// can be apart from this node's.
 	relayWait: time.Minute, relayFresh: 3 * time.Minute,
 	tokenWait: localbackend.DefaultTokenWait,
+	// Well within the scheduler's KillWait, 30 seconds by default, after
+	// which it kills what is left of the job, which the exit record,
+	// which waits for it, would be lost with.
+	endWait: 3 * time.Second,
 }
 
 // runBatch is meridian batch: the main process of a scheduler's job for
@@ -86,7 +93,9 @@ var systemBatch = batchSystem{
 // allocation ends (started.json), checks that a relay that is up can be
 // reached, and only then takes the token from its file; starts meridian
 // worker, and hands it the token once it says it is hardened; passes on
-// SIGTERM and SIGINT, recording when the first came (term.json); and,
+// SIGTERM and SIGINT, recording when the first came, and when the
+// allocation ends by its time limit then, as the scheduler says
+// (term.json), which an administrator can have shortened; and,
 // once the worker has ended, records how, with how many processes the
 // kernel killed for memory meanwhile (exit.json). It exits as the worker
 // did, or 2 when it couldn't start it.
@@ -130,9 +139,18 @@ type batchJob struct {
 	// scheduler, is read; or "" where it says none.
 	job string
 
+	// life is the process's, which asking the scheduler is bounded by.
+	life context.Context
+
 	mu sync.Mutex
 	// worker is the worker's process, once it has started.
 	worker *os.Process
+	// limitEnd asks the scheduler when the job's allocation ends by its
+	// time limit now, once the spec has said which scheduler, or is nil;
+	// and ended is closed once what it said as the first signal came is
+	// recorded, or nil where it isn't asked.
+	limitEnd func(context.Context) (time.Time, error)
+	ended    chan struct{}
 	// termed is the first signal that came, or nil.
 	termed os.Signal
 	// stop is cancelled as the first signal comes, which stops what comes
@@ -150,6 +168,7 @@ func (b *batchJob) run(ctx context.Context) (int, error) {
 	}
 	life, end := context.WithCancel(context.WithoutCancel(ctx))
 	defer end()
+	b.life = life
 	// Only a signal of the job's stops it, which passSignals records
 	// first: a stop is always one that signalled says.
 	stop, cancel := context.WithCancel(life)
@@ -190,6 +209,11 @@ func (b *batchJob) run(ctx context.Context) (int, error) {
 		sched = &slurm.Scheduler{Environ: b.sys.environ()}
 	default:
 		return b.fail(fmt.Errorf("batch: a spec of the scheduler %q", spec.Scheduler))
+	}
+	if b.job != "" {
+		b.mu.Lock()
+		b.limitEnd = func(ctx context.Context) (time.Time, error) { return sched.LimitEnd(ctx, b.job) }
+		b.mu.Unlock()
 	}
 	alloc, err := sched.Allocation(stop, b.c.getenv)
 	if err != nil {
@@ -249,6 +273,9 @@ func (b *batchJob) run(ctx context.Context) (int, error) {
 		}
 	}
 	exit.OOMKills = max(oomKills(cgroup, b.sys.cgroupRoot, alloc.Job)-oomBefore, 0)
+	// The exit record comes last: a check that reads it takes the records
+	// for whole.
+	b.endRecorded()
 	if err := batch.WriteRecord(b.dir, batch.ExitFile, exit); err != nil {
 		return exitError, err
 	}
@@ -391,11 +418,54 @@ func (b *batchJob) term(sig os.Signal) *os.Process {
 			n = int(s)
 		}
 		if b.otherJob() == "" {
-			_ = batch.WriteRecord(b.dir, batch.TermFile, &batch.Term{At: time.Now(), Signal: n})
+			at := time.Now()
+			_ = batch.WriteRecord(b.dir, batch.TermFile, &batch.Term{At: at, Signal: n})
+			b.recordEnd(at, n)
 		}
 		b.stop()
 	}
 	return worker
+}
+
+// recordEnd asks the scheduler, once the spec has said which, when the
+// allocation ends by its time limit now, for at most sys.endWait, and
+// records what it says in term.json, with the first signal, which came
+// at, where it says it in time: a time limit shortened as the job ran,
+// which started.json doesn't have, is the one the scheduler signalled the
+// job at. It asks in the background, so that the signal is passed on to
+// the worker at once, however long the scheduler takes; endRecorded waits
+// for it. Of another job than the submission's, it records nothing.
+func (b *batchJob) recordEnd(at time.Time, signal int) {
+	b.mu.Lock()
+	ask := b.limitEnd
+	if ask == nil {
+		b.mu.Unlock()
+		return
+	}
+	done := make(chan struct{})
+	b.ended = done
+	b.mu.Unlock()
+	go func() {
+		defer close(done)
+		ctx, cancel := context.WithTimeout(b.life, b.sys.endWait)
+		defer cancel()
+		end, err := ask(ctx)
+		if err != nil || end.IsZero() || b.otherJob() != "" {
+			return
+		}
+		_ = batch.WriteRecord(b.dir, batch.TermFile, &batch.Term{At: at, Signal: signal, End: end})
+	}()
+}
+
+// endRecorded waits until what the scheduler said of the allocation's end
+// as the first signal came is recorded, if it was asked.
+func (b *batchJob) endRecorded() {
+	b.mu.Lock()
+	ended := b.ended
+	b.mu.Unlock()
+	if ended != nil {
+		<-ended
+	}
 }
 
 // workerEnviron returns the worker's environment: the job's, but GODEBUG

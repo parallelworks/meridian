@@ -198,6 +198,63 @@ func TestBatchTerm(t *testing.T) {
 	}
 }
 
+// TestBatchTermEnd checks that meridian batch records, in term.json, when
+// the allocation ends by its time limit as the scheduler says it as the
+// first signal comes, as a limit shortened as the job ran is, which
+// started.json doesn't have; and that, where the scheduler doesn't
+// answer, it passes the signal on to the worker at once all the same,
+// and records no end, once it has asked for as long as it may.
+func TestBatchTermEnd(t *testing.T) {
+	t.Parallel()
+	for _, hangs := range []bool{false, true} {
+		t.Run(map[bool]string{false: "answers", true: "hangs"}[hangs], func(t *testing.T) {
+			parallel(t)
+			start := time.Now().Add(-time.Minute).Truncate(time.Second)
+			cluster := schedtest.New(t, func(s *schedtest.State) {
+				// The job asked for an hour, which is two minutes now.
+				s.Jobs = append(s.Jobs, &schedtest.Job{ID: 12, Name: "meridian-a1-1", UID: os.Getuid(), Partition: "debug", State: "RUNNING", Start: start, TimeLimit: 2})
+				s.NextID = 13
+				if hangs {
+					s.Delay = map[string]float64{"squeue": 60}
+				}
+			})
+			b := newBatchTest(t, "wait")
+			const endWait = 5 * time.Second
+			b.sys.endWait = endWait
+			environ := b.sys.environ()
+			b.sys.environ = func() []string { return cluster.Env(environ) }
+			cmd := b.start(t)
+			stub := b.stub(t)
+			sent := time.Now()
+			b.signals <- syscall.SIGTERM
+			// The stub worker exits as SIGTERM comes, and meridian batch, in
+			// this process, waits for it at once.
+			waitUntil(t, "the worker to get the signal", func() bool { return syscall.Kill(stub.PID, 0) != nil })
+			if took := time.Since(sent); took > 2*time.Second {
+				t.Errorf("the worker got the signal %v after it came", took)
+			}
+			r := endedWithin(t, cmd)
+			if took := time.Since(sent); took > endWait+3*time.Second {
+				t.Errorf("meridian batch ended %v after the signal, asking the scheduler for %v at most", took, endWait)
+			}
+			_, term, exit := b.records(t)
+			if r.code != 0 || term == nil || term.Signal != int(syscall.SIGTERM) || exit == nil {
+				t.Fatalf("%+v: term.json %+v, exit.json %+v", r, term, exit)
+			}
+			want := start.Add(2 * time.Minute)
+			if hangs {
+				want = time.Time{}
+			}
+			if !term.End.Equal(want) {
+				t.Errorf("term.json's end is %v, want %v", term.End, want)
+			}
+			if calls := cluster.Calls(t, "squeue"); len(calls) != 1 || !slices.Equal(calls[0], []string{"--noheader", "--jobs=12", "--format=%S|%l"}) {
+				t.Errorf("squeue was run with %q", calls)
+			}
+		})
+	}
+}
+
 // TestBatchKilled checks that a worker the kernel killed for its memory is
 // recorded as one killed, with how many processes the kernel killed for
 // memory while it ran.

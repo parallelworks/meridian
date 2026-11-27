@@ -191,6 +191,10 @@ func (f *fakeScheduler) Allocation(context.Context, func(string) string) (Alloca
 	return Allocation{}, nil
 }
 
+func (f *fakeScheduler) LimitEnd(context.Context, string) (time.Time, error) {
+	return time.Time{}, nil
+}
+
 // set sets what the queue lists of the job id.
 func (f *fakeScheduler) set(id string, st JobStatus) {
 	f.mu.Lock()
@@ -599,6 +603,106 @@ func TestCheckAccounting(t *testing.T) {
 	}
 	if want := [][]string{{"101"}}; !slices.EqualFunc(f.accounting, want, slices.Equal) {
 		t.Errorf("accounting was asked about %v, want %v", f.accounting, want)
+	}
+}
+
+// TestCheckSignalled checks a job the queue no longer lists whose records
+// say its worker exited once the job was signalled: one signalled at a
+// time limit shortened as it ran, which term.json's end says, is timed
+// out without accounting; where the cluster keeps it, accounting's
+// timeout, out of memory, node failure or preemption wins over the
+// records' exit, and its plain end, or a cancel, doesn't; and accounting
+// isn't asked of a job whose records don't say it was signalled, or say
+// why its worker didn't start.
+func TestCheckSignalled(t *testing.T) {
+	t.Parallel()
+	start := time.Unix(1_800_000_000, 0)
+	started := &Started{Job: "101", Node: "n1", Start: start, End: start.Add(time.Hour)}
+	term := &Term{At: start.Add(2 * time.Minute), Signal: 15}
+	exited := &Exit{Status: 0, At: start.Add(2 * time.Minute)}
+	unreachable := &Exit{Status: 2, At: start, Problem: Record(problems.SchedulerRelayUnreachable.Problem(problems.Params{"node": "n1", "addresses": `"10.0.0.1:4000"`}))}
+	dead := func(end backend.End) backend.Status { return backend.Status{State: backend.Dead, End: end} }
+	for _, tc := range []struct {
+		name       string
+		accounting bool
+		// acct is what accounting has of the job, or nil for nothing.
+		acct    *JobStatus
+		r       records
+		want    backend.Status
+		problem *problems.Kind
+		// asked says whether accounting is asked of it.
+		asked bool
+	}{
+		{
+			name: "a limit shortened", r: records{started: started, term: &Term{At: term.At, Signal: 15, End: start.Add(2 * time.Minute)}, exit: exited},
+			want: dead(backend.EndTimedOut),
+		},
+		{name: "signalled, no accounting", r: records{started: started, term: term, exit: exited}, want: dead(backend.EndExited)},
+		{
+			name: "accounting's timeout", accounting: true, acct: &JobStatus{State: backend.Dead, End: backend.EndTimedOut},
+			r: records{started: started, term: term, exit: exited}, want: dead(backend.EndTimedOut), asked: true,
+		},
+		{
+			name: "accounting's out of memory", accounting: true, acct: &JobStatus{State: backend.Dead, End: backend.EndOutOfMemory},
+			r: records{started: started, term: term, exit: exited}, want: dead(backend.EndOutOfMemory), asked: true,
+		},
+		{
+			name: "accounting's node failure", accounting: true, acct: &JobStatus{State: backend.Dead, End: backend.EndNodeFailed},
+			r: records{started: started, term: term, exit: exited}, want: dead(backend.EndNodeFailed), asked: true,
+		},
+		{
+			name: "accounting's preemption", accounting: true, acct: &JobStatus{State: backend.Dead, End: backend.EndPreempted},
+			r: records{started: started, term: term, exit: exited}, want: dead(backend.EndPreempted), asked: true,
+		},
+		{
+			name: "accounting's exit", accounting: true, acct: &JobStatus{State: backend.Dead, End: backend.EndExited},
+			r: records{started: started, term: term, exit: exited}, want: dead(backend.EndExited), asked: true,
+		},
+		{
+			name: "accounting's cancel", accounting: true, acct: &JobStatus{State: backend.Dead, End: backend.EndExited, Cancelled: true},
+			r: records{started: started, term: term, exit: &Exit{Status: -1, Signal: 9, OOMKills: 1, At: term.At}}, want: dead(backend.EndOutOfMemory), asked: true,
+		},
+		{
+			name: "not signalled", accounting: true, acct: &JobStatus{State: backend.Dead, End: backend.EndTimedOut},
+			r: records{started: started, exit: exited}, want: dead(backend.EndExited),
+		},
+		{
+			name: "not started", accounting: true, acct: &JobStatus{State: backend.Dead, End: backend.EndTimedOut},
+			r: records{started: started, term: term, exit: unreachable}, want: backend.Status{State: backend.Dead}, problem: problems.SchedulerRelayUnreachable,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFake()
+			f.info.Accounting = tc.accounting
+			d, _ := newDriver(t, f)
+			p, sub := place(t, d, "a1")
+			f.mu.Lock()
+			delete(f.queue, "101")
+			if tc.acct != nil {
+				f.acct["101"] = *tc.acct
+			}
+			f.mu.Unlock()
+			writeRecords(t, sub, tc.r)
+			st, err := d.Check(t.Context(), testMember, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.problem != nil {
+				kindtest.Want(t, st.Problem, tc.problem)
+				st.Problem = nil
+			}
+			if st != tc.want {
+				t.Errorf("the status is %+v, want %+v", st, tc.want)
+			}
+			var want [][]string
+			if tc.asked {
+				want = [][]string{{"101"}}
+			}
+			if !slices.EqualFunc(f.accounting, want, slices.Equal) {
+				t.Errorf("accounting was asked about %v, want %v", f.accounting, want)
+			}
+		})
 	}
 }
 
