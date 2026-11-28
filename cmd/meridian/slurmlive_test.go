@@ -137,7 +137,8 @@ func TestSlurmLiveEndToEnd(t *testing.T) {
 
 // TestSlurmLiveCancel checks that meridian cancel of a run whose job runs
 // on the cluster cancels it: the run ends cancelled, and the cluster's
-// job is cancelled.
+// job ends, as its worker stops, or as the driver withdraws it, whichever
+// comes first.
 func TestSlurmLiveCancel(t *testing.T) {
 	env, dir := slurmLive(t)
 	workflow := writeFile(t, "w.yaml", "jobs:\n  main:\n    runs-on: {execution-group: hpc}\n    steps:\n      - run: sleep 300\n")

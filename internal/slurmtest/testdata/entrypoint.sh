@@ -32,7 +32,10 @@ esac
 
 # ---- alice ------------------------------------------------------------
 # The tests take the node down and back, and change a job's time limit,
-# through sudo, which lets alice run scontrol and nothing else.
+# through sudo, which lets alice run scontrol, as root. That is a
+# convenience of a throwaway container, not a boundary: scontrol as root
+# can write a file anywhere, and set what Slurm runs as root, so alice can
+# become root, as whoever can run this container already is.
 group=$(getent group "$TEST_GID" | cut -d: -f1)
 if [ -z "$group" ]; then
   groupadd -g "$TEST_GID" alice || fail "can't add the group $TEST_GID"
@@ -43,9 +46,8 @@ echo 'alice ALL=(root) NOPASSWD: /usr/bin/scontrol' > /etc/sudoers.d/alice
 chmod 440 /etc/sudoers.d/alice
 
 # ---- munge ------------------------------------------------------------
-if [ ! -s /etc/munge/munge.key ]; then
-  mungekey --create || fail "can't make munge's key"
-fi
+# Each container makes its own key: the image has none (Dockerfile).
+mungekey --create --force || fail "can't make munge's key"
 chown munge:munge /etc/munge/munge.key
 chmod 400 /etc/munge/munge.key
 mkdir -p /run/munge /var/log/munge /var/lib/munge

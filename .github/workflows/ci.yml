@@ -191,7 +191,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/slurm-image.tar
-          key: slurm-image-${{ hashFiles('internal/slurmtest/testdata/**') }}
+          key: slurm-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('internal/slurmtest/testdata/**') }}
       - name: Load the cluster's image
         if: steps.image.outputs.cache-hit == 'true'
         run: docker load --input "$RUNNER_TEMP/slurm-image.tar"
@@ -212,7 +212,7 @@ jobs:
         env:
           GODEBUG: fips140=only
           SLURM_ACCOUNTING: ${{ matrix.accounting }}
-        run: make test-slurm SLURM_ACCOUNTING="$SLURM_ACCOUNTING" SLURM_IMAGE_BUILT=1 SLURM_TESTFLAGS=-test.v
+        run: make test-slurm SLURM_ACCOUNTING="$SLURM_ACCOUNTING" SLURM_IMAGE_BUILT=1
 
   # The other jobs run on Linux, where the parser of macOS's list of TCP
   # sockets, which tells who listens at the port a session's service is

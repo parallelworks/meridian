@@ -12,6 +12,9 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # over HTTPS only, and the base image has no CA certificates, so
 # ca-certificates comes first from noble's release pocket, which never
 # changes. apt checks the archive's signatures either way.
+# The key munge's package makes as it is installed goes, so that the
+# image, which CI keeps in its cache, holds none: each container makes its
+# own (entrypoint.sh).
 ARG SNAPSHOT=20261120T000000Z
 RUN cp /etc/apt/sources.list.d/ubuntu.sources /tmp/ubuntu.sources \
  && printf '%s\n' 'Types: deb' 'URIs: http://archive.ubuntu.com/ubuntu/' 'Suites: noble' 'Components: main' \
@@ -26,6 +29,7 @@ RUN cp /etc/apt/sources.list.d/ubuntu.sources /tmp/ubuntu.sources \
  && mv /tmp/ubuntu.sources /etc/apt/sources.list.d/ubuntu.sources \
  && rm -rf /var/lib/apt/lists/* \
  && dpkg-query -W -f '${Package} ${Version}\n' > /usr/share/meridian-slurm-packages.txt \
+ && rm -f /etc/munge/munge.key \
  && userdel --remove ubuntu
 
 COPY entrypoint.sh /usr/local/sbin/meridian-slurm

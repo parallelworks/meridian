@@ -195,9 +195,10 @@ func TestLiveCancel(t *testing.T) {
 // TestLiveAccounting checks what is said of jobs once squeue no longer
 // lists them, MinJobAge (30 seconds) after they ended: Statuses has
 // nothing of them; and, where the cluster keeps accounting, Accounting
-// says how each ended, as sacct does, one that completed, one that failed
-// and one cancelled, and Named finds them in it; where it doesn't, Named
-// finds nothing.
+// says each ended, as sacct does: exited, of one that completed and one
+// that failed, which a job's status doesn't tell apart, and cancelled, of
+// one cancelled; and Named finds them in it; where it doesn't, Named finds
+// nothing.
 func TestLiveAccounting(t *testing.T) {
 	slurmtest.Required(t)
 	s := &Scheduler{}

@@ -118,11 +118,14 @@ test-openssh: ## Run the ssh backend's tests against OpenSSH's sshd, which SSHD 
 # repository, which is mounted read-only, with MERIDIAN_TEST_SLURM set,
 # which they skip without (internal/slurmtest). SLURM_ACCOUNTING=1 has the
 # cluster keep accounting, with slurmdbd; and SLURM_TESTFLAGS are the
-# binaries' flags, as -test.v. Where there is no Docker, it says so and
-# skips them, except in CI, which must run them. The container goes as
-# the target ends, with the cluster's logs shown before the tests' output
-# where a test failed. SLURM_TESTS are each one's package's directory and the tests of
-# it that need the cluster.
+# binaries' flags, beside the -test.v each runs with, so that a test that
+# skips fails the target: every test that needs the cluster runs in it.
+# Where there is no Docker, it says so and skips them, except in CI, which
+# must run them. The image it built is run by its ID, and one already
+# loaded is never pulled, so that the tests run in this repository's
+# cluster. The container goes as the target ends, with the cluster's logs
+# shown after the tests' output where a test failed. SLURM_TESTS are each
+# one's package's directory and the tests of it that need the cluster.
 SLURM_IMAGE := meridian-test-slurm
 # Docker's command and its plugins, as buildx, are Go programs, which the
 # FIPS mode exported above isn't for: buildx doesn't start in it.
@@ -139,9 +142,10 @@ test-slurm: ## Run the slurm backend's tests against a real Slurm cluster, in Do
 		echo "test-slurm: skipped"; exit 0; \
 	fi && \
 	case "$(SLURM_ACCOUNTING)" in 0|1) ;; *) echo "test-slurm: SLURM_ACCOUNTING is 0 or 1, not $(SLURM_ACCOUNTING)"; exit 1;; esac && \
+	image=$(SLURM_IMAGE) && \
 	if [ "$(SLURM_IMAGE_BUILT)" != 1 ]; then \
 		echo "docker build -t $(SLURM_IMAGE) internal/slurmtest/testdata"; \
-		$(DOCKER) build -q -t $(SLURM_IMAGE) internal/slurmtest/testdata >/dev/null || exit 1; \
+		image=$$($(DOCKER) build -q -t $(SLURM_IMAGE) internal/slurmtest/testdata) || exit 1; \
 	fi && \
 	bin=$$(mktemp -d) && name=$(SLURM_IMAGE)-$$$$ && \
 	trap '$(DOCKER) rm -f "$$name" >/dev/null 2>&1; rm -rf "$$bin"' EXIT && \
@@ -151,9 +155,9 @@ test-slurm: ## Run the slurm backend's tests against a real Slurm cluster, in Do
 		$(FIPS) go test $(TESTTAGS) -c -o "$$bin/$${pkg//\//-}.test" "./$$pkg" || exit 1; \
 	done && \
 	echo "docker run --privileged --cgroupns=private --hostname n1 $(SLURM_IMAGE), with accounting $(SLURM_ACCOUNTING)" && \
-	$(DOCKER) run -d --name "$$name" --privileged --cgroupns=private --hostname n1 \
+	$(DOCKER) run -d --pull=never --init --name "$$name" --privileged --cgroupns=private --hostname n1 \
 		-e TEST_UID="$$(id -u)" -e TEST_GID="$$(id -g)" -e ACCOUNTING=$(SLURM_ACCOUNTING) \
-		-v "$$bin:/meridian-tests:ro" -v "$(CURDIR):/meridian:ro" $(SLURM_IMAGE) >/dev/null || exit 1; \
+		-v "$$bin:/meridian-tests:ro" -v "$(CURDIR):/meridian:ro" "$$image" >/dev/null || exit 1; \
 	for i in $$(seq 180); do \
 		if [ "$$($(DOCKER) inspect -f '{{.State.Running}}' "$$name")" != true ]; then \
 			echo "test-slurm: the cluster didn't start:"; $(DOCKER) logs "$$name" 2>&1 | tail -n 30; exit 1; \
@@ -165,20 +169,24 @@ test-slurm: ## Run the slurm backend's tests against a real Slurm cluster, in Do
 	for t in $(SLURM_TESTS); do \
 		pkg=$${t%:*}; run=$${t#*:}; \
 		echo "cd $$pkg && $${pkg//\//-}.test -test.run '$$run'$(if $(SLURM_TESTFLAGS), $(SLURM_TESTFLAGS)), as alice in the cluster"; \
-		out=$$($(DOCKER) exec -u alice -w "/meridian/$$pkg" -e HOME=/home/alice -e CI \
+		out="$$bin/$${pkg//\//-}.out"; \
+		$(DOCKER) exec -u alice -w "/meridian/$$pkg" -e HOME=/home/alice -e CI \
 			-e MERIDIAN_TEST_SLURM=1 -e MERIDIAN_TEST_SLURM_ACCOUNTING=$(SLURM_ACCOUNTING) -e GODEBUG="$$GODEBUG" \
-			"$$name" "/meridian-tests/$${pkg//\//-}.test" -test.run "$$run" -test.timeout 15m $(SLURM_TESTFLAGS) 2>&1); status=$$?; \
-		if [ $$status = 0 ] && grep -qF 'testing: warning: no tests to run' <<<"$$out"; then \
-			out+=$$'\n'"test-slurm: $$pkg has no tests that match $$run"; status=1; \
+			"$$name" "/meridian-tests/$${pkg//\//-}.test" -test.run "$$run" -test.timeout 15m -test.v $(SLURM_TESTFLAGS) 2>&1 | tee "$$out"; \
+		status=$${PIPESTATUS[0]}; \
+		if [ $$status = 0 ] && grep -qF 'testing: warning: no tests to run' "$$out"; then \
+			echo "test-slurm: $$pkg has no tests that match $$run"; status=1; \
+		fi; \
+		if [ $$status = 0 ] && grep -qE '^ *--- SKIP' "$$out"; then \
+			echo "test-slurm: of $$pkg, these skipped, which need the cluster they have:"; grep -E '^ *--- SKIP' "$$out"; status=1; \
 		fi; \
 		if [ $$status != 0 ]; then \
 			for log in slurmctld slurmd slurmdbd; do \
 				echo "--- the cluster's $$log.log:"; $(DOCKER) exec "$$name" tail -n 100 "/var/log/slurm/$$log.log" 2>/dev/null; \
 			done; \
-			echo "--- the tests:"; \
+			echo "--- the tests that failed:"; grep -E '^ *--- FAIL|^ *(panic|FAIL)' "$$out"; \
+			exit 1; \
 		fi; \
-		printf '%s\n' "$$out"; \
-		if [ $$status != 0 ]; then exit 1; fi; \
 	done
 
 # test-sessions runs the tests of who has the port a session's service is
