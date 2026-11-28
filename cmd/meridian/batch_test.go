@@ -14,6 +14,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math/big"
 	"net"
@@ -195,6 +196,45 @@ func TestBatchTerm(t *testing.T) {
 	_, term, exit := b.records(t)
 	if r.code != 0 || term == nil || term.Signal != int(syscall.SIGTERM) || term.At.Before(sent.Add(-time.Second)) || exit == nil || exit.Status != 0 {
 		t.Errorf("%+v: term.json %+v, exit.json %+v", r, term, exit)
+	}
+}
+
+// TestBatchFailAfterTerm checks that meridian batch, stopped by a signal
+// before its worker starts, writes its exit record only once what the
+// signal records is written, however long the scheduler takes to say the
+// allocation's end: the exit record is the last.
+func TestBatchFailAfterTerm(t *testing.T) {
+	t.Parallel()
+	b := newBatchTest(t, "")
+	release := make(chan struct{})
+	job := &batchJob{c: &cli{stderr: io.Discard}, sys: b.sys, dir: b.dir, signals: b.signals, job: "12"}
+	job.sys.endWait = time.Minute
+	life, end := context.WithCancel(t.Context())
+	defer end()
+	job.life, job.stop = life, func() {}
+	job.limitEnd = func(ctx context.Context) (time.Time, error) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return b.end.Add(-time.Hour), nil
+	}
+	job.term(syscall.SIGTERM)
+	failed := make(chan struct{})
+	go func() {
+		defer close(failed)
+		_, _ = job.stopped(syscall.SIGTERM)
+	}()
+	select {
+	case <-failed:
+		t.Fatal("the exit record was written before what the signal records")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	<-failed
+	_, term, exit := b.records(t)
+	if exit == nil || term == nil || !term.End.Equal(b.end.Add(-time.Hour)) {
+		t.Errorf("term.json %+v, exit.json %+v", term, exit)
 	}
 }
 

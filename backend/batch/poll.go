@@ -270,8 +270,13 @@ func (p *poller) collect(ctx context.Context, ids []string, subs map[string]stri
 		}
 		maps.Copy(jobs, st)
 	}
-	var missing []string
-	signalled := map[string]bool{}
+	// Of the jobs the queue no longer lists, accounting is asked about
+	// those whose records don't say how they ended, which it must answer
+	// for; and about those whose worker exited once it was signalled, whose
+	// records it can only better, as with an end at a time limit shortened
+	// after the records were last told it: where it can't answer, those
+	// records decide, as they did before it was asked.
+	var missing, signalled []string
 	for _, id := range ids {
 		if _, ok := jobs[id]; ok {
 			continue
@@ -280,11 +285,10 @@ func (p *poller) collect(ctx context.Context, ids []string, subs map[string]stri
 		case !hasExit(subs[id]):
 			missing = append(missing, id)
 		case signalledExit(subs[id]):
-			missing = append(missing, id)
-			signalled[id] = true
+			signalled = append(signalled, id)
 		}
 	}
-	if len(missing) == 0 || !info.Accounting {
+	if !info.Accounting {
 		return nil
 	}
 	for c := range slices.Chunk(missing, chunk) {
@@ -293,7 +297,18 @@ func (p *poller) collect(ctx context.Context, ids []string, subs map[string]stri
 			return err
 		}
 		for id, s := range st {
-			if s.State == backend.Dead && (!signalled[id] || s.End != backend.EndExited) {
+			if s.State == backend.Dead {
+				jobs[id] = s
+			}
+		}
+	}
+	for c := range slices.Chunk(signalled, chunk) {
+		st, err := p.d.Scheduler.Accounting(ctx, c)
+		if err != nil {
+			continue
+		}
+		for id, s := range st {
+			if s.State == backend.Dead && s.End != backend.EndExited {
 				jobs[id] = s
 			}
 		}

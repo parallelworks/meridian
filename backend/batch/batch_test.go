@@ -36,6 +36,8 @@ type fakeScheduler struct {
 	submitted []*Job
 	submitErr error
 	cancelled []string
+	// acctErr is Accounting's error, or nil.
+	acctErr error
 	// statuses and accounting are the IDs each call asked about.
 	statuses, accounting [][]string
 	// hold, if not nil, holds each Statuses until it is closed.
@@ -158,6 +160,9 @@ func (f *fakeScheduler) Accounting(_ context.Context, ids []string) (map[string]
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.accounting = append(f.accounting, slices.Clone(ids))
+	if f.acctErr != nil {
+		return nil, f.acctErr
+	}
 	out := map[string]JobStatus{}
 	for _, id := range ids {
 		if st, ok := f.acct[id]; ok {
@@ -625,8 +630,10 @@ func TestCheckSignalled(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		accounting bool
-		// acct is what accounting has of the job, or nil for nothing.
+		// acct is what accounting has of the job, or nil for nothing; and
+		// acctErr what it fails with, or nil.
 		acct    *JobStatus
+		acctErr error
 		r       records
 		want    backend.Status
 		problem *problems.Kind
@@ -663,6 +670,11 @@ func TestCheckSignalled(t *testing.T) {
 			r: records{started: started, term: term, exit: &Exit{Status: -1, Signal: 9, OOMKills: 1, At: term.At}}, want: dead(backend.EndOutOfMemory), asked: true,
 		},
 		{
+			// Its records decide, as before accounting was asked of it.
+			name: "accounting that can't answer", accounting: true, acctErr: errors.New("test: slurmdbd doesn't answer"),
+			r: records{started: started, term: term, exit: exited}, want: dead(backend.EndExited), asked: true,
+		},
+		{
 			name: "not signalled", accounting: true, acct: &JobStatus{State: backend.Dead, End: backend.EndTimedOut},
 			r: records{started: started, exit: exited}, want: dead(backend.EndExited),
 		},
@@ -682,6 +694,7 @@ func TestCheckSignalled(t *testing.T) {
 			if tc.acct != nil {
 				f.acct["101"] = *tc.acct
 			}
+			f.acctErr = tc.acctErr
 			f.mu.Unlock()
 			writeRecords(t, sub, tc.r)
 			st, err := d.Check(t.Context(), testMember, p)

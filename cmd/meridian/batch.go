@@ -297,6 +297,8 @@ func (b *batchJob) fail(err error) (int, error) {
 	if b.otherJob() != "" {
 		return exitError, err
 	}
+	// The exit record comes last, after what the first signal records.
+	b.endRecorded()
 	exit := &batch.Exit{Status: -1, At: time.Now()}
 	if p, ok := errors.AsType[*problem.Problem](err); ok {
 		exit.Problem = batch.Record(p)
@@ -407,8 +409,14 @@ func (b *batchJob) passSignals(life context.Context) {
 func (b *batchJob) term(sig os.Signal) *os.Process {
 	b.mu.Lock()
 	first := b.termed == nil
+	var recorded chan struct{}
 	if first {
 		b.termed = sig
+		// What waits for the first signal's records (endRecorded) waits
+		// from now, before they are written: a worker that ends as the
+		// signal comes has its exit record written after them.
+		recorded = make(chan struct{})
+		b.ended = recorded
 	}
 	worker := b.worker
 	b.mu.Unlock()
@@ -420,7 +428,9 @@ func (b *batchJob) term(sig os.Signal) *os.Process {
 		if b.otherJob() == "" {
 			at := time.Now()
 			_ = batch.WriteRecord(b.dir, batch.TermFile, &batch.Term{At: at, Signal: n})
-			b.recordEnd(at, n)
+			b.recordEnd(at, n, recorded)
+		} else {
+			close(recorded)
 		}
 		b.stop()
 	}
@@ -433,24 +443,28 @@ func (b *batchJob) term(sig os.Signal) *os.Process {
 // at, where it says it in time: a time limit shortened as the job ran,
 // which started.json doesn't have, is the one the scheduler signalled the
 // job at. It asks in the background, so that the signal is passed on to
-// the worker at once, however long the scheduler takes; endRecorded waits
-// for it. Of another job than the submission's, it records nothing.
-func (b *batchJob) recordEnd(at time.Time, signal int) {
+// the worker at once, however long the scheduler takes, and closes done
+// once it has recorded what it was told, or wasn't told anything;
+// endRecorded waits for it. Of another job than the submission's, it
+// records nothing.
+func (b *batchJob) recordEnd(at time.Time, signal int, done chan struct{}) {
 	b.mu.Lock()
 	ask := b.limitEnd
+	b.mu.Unlock()
 	if ask == nil {
-		b.mu.Unlock()
+		close(done)
 		return
 	}
-	done := make(chan struct{})
-	b.ended = done
-	b.mu.Unlock()
 	go func() {
 		defer close(done)
 		ctx, cancel := context.WithTimeout(b.life, b.sys.endWait)
 		defer cancel()
 		end, err := ask(ctx)
-		if err != nil || end.IsZero() || b.otherJob() != "" {
+		if err != nil {
+			fmt.Fprintf(b.c.stderr, "meridian batch: when the allocation ends by its time limit now can't be told: %v\n", err)
+			return
+		}
+		if end.IsZero() || b.otherJob() != "" {
 			return
 		}
 		_ = batch.WriteRecord(b.dir, batch.TermFile, &batch.Term{At: at, Signal: signal, End: end})

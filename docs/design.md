@@ -5455,9 +5455,11 @@ backend does. It passes `SIGTERM` and `SIGINT` on, as `scancel --batch`
 signals only a job's first process, and records the first (`term.json`),
 with when the allocation ends by its time limit then, as `squeue` says
 its start and its limit (`%S`, `%l`), asked for at most three seconds,
-after the signal is passed on: an administrator can have shortened the
-limit since the job started, and a cancel, or a node's failure, which
-change the job's end (`%e`), leave its limit as it was. It records how
+in the background, so that the signal is passed on at once, and the exit
+record written only once it is answered: an administrator can have
+shortened the limit since the job started, and a cancel, or a node's
+failure, which change the job's end (`%e`), leave its limit as it was.
+It records how
 the worker ended, with how many processes the kernel
 killed for their memory in the job's cgroup meanwhile (`exit.json`), so
 that how a job ended is known where the site keeps no accounting. Every
@@ -5488,9 +5490,10 @@ how they ended, or say only that the worker exited once the job was
 signalled (`exit.json` and `term.json`, without a problem): Slurm may
 have signalled it at its time limit, for its memory, or as its node
 failed, which the records can't tell from a cancel. Of those, only such
-an end of accounting's counts, and otherwise the records say. A job
-whose records say neither, as most, costs no `sacct`. It maps what it
-learns so:
+an end of accounting's counts, and otherwise the records say, as they do
+where accounting can't answer, or hasn't been told the job's end yet. A
+job whose records say neither, as most, costs no `sacct`. It maps what
+it learns so:
 
 | Slurm, or the records | The placement |
 | --- | --- |
@@ -5505,7 +5508,7 @@ learns so:
 | `CANCELLED`, which the backend withdrew | Dead, withdrawn |
 | `CANCELLED` otherwise | Dead, exited |
 | Gone, `exit.json` with why the worker didn't start | Dead, with that problem |
-| Gone, `exit.json` and `term.json`, accounting's `TIMEOUT`, `OUT_OF_MEMORY`, `NODE_FAIL` or `PREEMPTED` | As accounting says |
+| Gone, `exit.json` and `term.json`, accounting's `TIMEOUT`, `DEADLINE`, `OUT_OF_MEMORY`, `NODE_FAIL`, `BOOT_FAIL` or `PREEMPTED` | As accounting says |
 | Gone, by `exit.json`, a withdrawal or accounting | As those say |
 | Gone, `started.json` and a `term.json` that came within a minute of the allocation's end, as `term.json` says it, or else `started.json`, two minutes on | Dead, timed out |
 | Gone, `started.json` alone, two minutes on | Dead, `scheduler_job_vanished` |
