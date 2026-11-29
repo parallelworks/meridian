@@ -468,6 +468,31 @@ func (s *Scheduler) Allocation(ctx context.Context, env func(string) string) (ba
 	return a, nil
 }
 
+// LimitEnd asks squeue when the job's allocation ends by its time limit
+// as it is now: its start and its time limit, %S and %l, which a cancel,
+// or its node's failure, leaves as they were, where its end, %e, becomes
+// when it was ended. It is zero for a job that hasn't started, or has no
+// limit.
+func (s *Scheduler) LimitEnd(ctx context.Context, job string) (time.Time, error) {
+	if !jobID(job) {
+		return time.Time{}, fmt.Errorf("slurm: %q isn't a job's ID", job)
+	}
+	out, err := s.query(ctx, "squeue", []string{"--noheader", "--jobs=" + job, "--format=%S|%l"}, "SLURM_TIME_FORMAT=%s")
+	if err != nil {
+		return time.Time{}, err
+	}
+	start, limit, _ := strings.Cut(strings.TrimSpace(out), "|")
+	t, ok := epoch(start)
+	seconds, known := duration(limit)
+	if !known {
+		return time.Time{}, fmt.Errorf("slurm: squeue said the time limit %q, which can't be read", batch.Said(limit))
+	}
+	if !ok || seconds == 0 {
+		return time.Time{}, nil
+	}
+	return t.Add(time.Duration(seconds) * time.Second), nil
+}
+
 // JobID returns the ID of the job the process runs in, as the job's
 // environment, env, says it, SLURM_JOB_ID; or "" where it says none.
 func JobID(env func(string) string) string {

@@ -5452,8 +5452,15 @@ then does it take the token, start `meridian worker` with the address
 file (`MERIDIAN_COORDINATOR_FILE`) and the deadline, and give the worker
 its token on a socket, once the worker says it is hardened, as the `local`
 backend does. It passes `SIGTERM` and `SIGINT` on, as `scancel --batch`
-signals only a job's first process, and records the first (`term.json`);
-and records how the worker ended, with how many processes the kernel
+signals only a job's first process, and records the first (`term.json`),
+with when the allocation ends by its time limit then, as `squeue` says
+its start and its limit (`%S`, `%l`), asked for at most three seconds,
+in the background, so that the signal is passed on at once, and the exit
+record written only once it is answered: an administrator can have
+shortened the limit since the job started, and a cancel, or a node's
+failure, which change the job's end (`%e`), leave its limit as it was.
+It records how
+the worker ended, with how many processes the kernel
 killed for their memory in the job's cgroup meanwhile (`exit.json`), so
 that how a job ended is known where the site keeps no accounting. Every
 way it ends before the worker starts it records, and removes the token,
@@ -5479,22 +5486,31 @@ command, `squeue`, of at most 500 jobs at a time, at most every 15
 seconds, however many attempts wait, one caller at a time; then reads
 the records of the jobs `squeue` no longer lists, and asks accounting,
 `sacct`, where the cluster keeps it, of those whose records don't say
-how they ended. It maps what it learns so:
+how they ended, or say only that the worker exited once the job was
+signalled (`exit.json` and `term.json`, without a problem): Slurm may
+have signalled it at its time limit, for its memory, or as its node
+failed, which the records can't tell from a cancel. Of those, only such
+an end of accounting's counts, and otherwise the records say, as they do
+where accounting can't answer, or hasn't been told the job's end yet. A
+job whose records say neither, as most, costs no `sacct`. It maps what
+it learns so:
 
 | Slurm, or the records | The placement |
 | --- | --- |
 | `PENDING`, `CONFIGURING`, `REQUEUE_HOLD`, `RESV_DEL_HOLD`, `REQUEUED`, `REQUEUE_FED` | Queued |
 | … for a reason that can't clear, two minutes on | Withdrawn, and dead, `scheduler_job_cannot_start` |
 | `RUNNING`, `COMPLETING`, `SUSPENDED`, `STAGE_OUT`, `SIGNALING`, `RESIZING`, `STOPPED` | Running |
-| `COMPLETED`, `FAILED`, `SPECIAL_EXIT` | Dead, exited; out of memory where `exit.json` says the kernel killed the worker with kills counted, timed out where `term.json` came within a minute of the allocation's end |
+| `COMPLETED`, `FAILED`, `SPECIAL_EXIT` | Dead, exited; out of memory where `exit.json` says the kernel killed the worker with kills counted, timed out where `term.json` came within a minute of the allocation's end, as `term.json` says it, or else `started.json` |
 | `TIMEOUT`, `DEADLINE` | Dead, timed out |
 | `OUT_OF_MEMORY` | Dead, out of memory |
 | `NODE_FAIL`, `BOOT_FAIL` | Dead, its node failed |
 | `PREEMPTED` | Dead, preempted |
 | `CANCELLED`, which the backend withdrew | Dead, withdrawn |
 | `CANCELLED` otherwise | Dead, exited |
+| Gone, `exit.json` with why the worker didn't start | Dead, with that problem |
+| Gone, `exit.json` and `term.json`, accounting's `TIMEOUT`, `DEADLINE`, `OUT_OF_MEMORY`, `NODE_FAIL`, `BOOT_FAIL` or `PREEMPTED` | As accounting says |
 | Gone, by `exit.json`, a withdrawal or accounting | As those say |
-| Gone, `started.json` and a `term.json` that came within a minute of the allocation's end, two minutes on | Dead, timed out |
+| Gone, `started.json` and a `term.json` that came within a minute of the allocation's end, as `term.json` says it, or else `started.json`, two minutes on | Dead, timed out |
 | Gone, `started.json` alone, two minutes on | Dead, `scheduler_job_vanished` |
 | Gone or ended, no records, two minutes on | Dead, `scheduler_worker_not_started`, with the last line the job printed |
 

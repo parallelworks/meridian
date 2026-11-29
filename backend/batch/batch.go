@@ -31,8 +31,11 @@
 // for every job the driver watches, in chunks of 500; then the records of
 // those the scheduler no longer lists; then the scheduler's accounting,
 // where the cluster keeps it, for those whose records don't say how they
-// ended. A job that is gone, whose records don't say how it ended, is
-// Unknown for two minutes, the time NFS can take to show a new file.
+// ended, or say only that the worker exited once the job was signalled,
+// which the scheduler may have done at its time limit, for its memory, or
+// as its node failed. A job that is gone, whose records don't say how it
+// ended, is Unknown for two minutes, the time NFS can take to show a new
+// file.
 package batch
 
 import (
@@ -104,6 +107,12 @@ type Scheduler interface {
 	// allocation ends, as the job's environment, getenv, says or the
 	// scheduler does: End is zero where neither says.
 	Allocation(ctx context.Context, getenv func(string) string) (Allocation, error)
+	// LimitEnd says when the job's allocation ends by its time limit as
+	// the scheduler holds it now, which can be another than when the job
+	// started, as an administrator can shorten a job's limit as it runs;
+	// or zero for a job without one. Neither a cancel nor its node's
+	// failure changes it.
+	LimitEnd(ctx context.Context, job string) (time.Time, error)
 	// WalltimeUnit is the seconds the scheduler keeps walltimes in whole
 	// of, as Slurm keeps minutes, to which it rounds up the walltime a job
 	// asks for.

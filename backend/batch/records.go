@@ -93,6 +93,11 @@ type Started struct {
 type Term struct {
 	At     time.Time `json:"at"`
 	Signal int       `json:"signal"`
+	// End is when the allocation ends by its time limit, as the scheduler
+	// said as the signal came, which can be sooner than started.json's,
+	// as for a job whose limit was shortened as it ran; or zero where it
+	// didn't say in time.
+	End time.Time `json:"end,omitzero"`
 }
 
 // Exit is how meridian batch ended.
@@ -217,9 +222,17 @@ func (r records) status(id string) backend.Status {
 const sigKill = 9
 
 // timedOut reports whether the job was signalled at its allocation's end,
-// as a scheduler does at its time limit.
+// as a scheduler does at its time limit: the end the scheduler said as the
+// signal came, or else the one it said as the job started.
 func (r records) timedOut() bool {
-	return r.term != nil && r.started != nil && !r.started.End.IsZero() && !r.term.At.Before(r.started.End.Add(-termNearEnd))
+	if r.term == nil {
+		return false
+	}
+	end := r.term.End
+	if end.IsZero() && r.started != nil {
+		end = r.started.End
+	}
+	return !end.IsZero() && !r.term.At.Before(end.Add(-termNearEnd))
 }
 
 // readIn reads the file name in root, at most limit bytes, if it is a

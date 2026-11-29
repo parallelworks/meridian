@@ -249,10 +249,15 @@ func (p *poller) refresh(ctx context.Context, done chan struct{}) {
 }
 
 // collect asks the queue about ids, in chunks, then accounting about
-// those the queue no longer lists whose records don't say how they ended.
-// Accounting's word on a job the queue no longer lists counts only where
-// it has ended: one it holds as pending or running is a record it never
-// closed, as a controller that stopped leaves.
+// those the queue no longer lists whose records don't say how they ended,
+// or say only that their worker exited once the job was signalled
+// (signalledExit). Accounting's word on a job the queue no longer lists
+// counts only where it has ended: one it holds as pending or running is a
+// record it never closed, as a controller that stopped leaves. Of a job
+// whose worker exited once signalled, it counts only where the scheduler
+// ended the job itself, at its time limit, for its memory, as its node
+// failed or as it was preempted, which the records can't tell from an
+// exit: otherwise they say.
 func (p *poller) collect(ctx context.Context, ids []string, subs map[string]string, jobs map[string]JobStatus) error {
 	info, err := p.d.info(ctx)
 	if err != nil {
@@ -265,13 +270,25 @@ func (p *poller) collect(ctx context.Context, ids []string, subs map[string]stri
 		}
 		maps.Copy(jobs, st)
 	}
-	var missing []string
+	// Of the jobs the queue no longer lists, accounting is asked about
+	// those whose records don't say how they ended, which it must answer
+	// for; and about those whose worker exited once it was signalled, whose
+	// records it can only better, as with an end at a time limit shortened
+	// after the records were last told it: where it can't answer, those
+	// records decide, as they did before it was asked.
+	var missing, signalled []string
 	for _, id := range ids {
-		if _, ok := jobs[id]; !ok && !hasExit(subs[id]) {
+		if _, ok := jobs[id]; ok {
+			continue
+		}
+		switch {
+		case !hasExit(subs[id]):
 			missing = append(missing, id)
+		case signalledExit(subs[id]):
+			signalled = append(signalled, id)
 		}
 	}
-	if len(missing) == 0 || !info.Accounting {
+	if !info.Accounting {
 		return nil
 	}
 	for c := range slices.Chunk(missing, chunk) {
@@ -285,7 +302,34 @@ func (p *poller) collect(ctx context.Context, ids []string, subs map[string]stri
 			}
 		}
 	}
+	for c := range slices.Chunk(signalled, chunk) {
+		st, err := p.d.Scheduler.Accounting(ctx, c)
+		if err != nil {
+			continue
+		}
+		for id, s := range st {
+			if s.State == backend.Dead && s.End != backend.EndExited {
+				jobs[id] = s
+			}
+		}
+	}
 	return nil
+}
+
+// signalledExit reports whether the submission sub's records say that its
+// worker exited once the job was signalled (term.json), and not why it
+// didn't start, which the records say first: a job whose end the
+// scheduler can know better than they do, as one it ended at a time limit
+// shortened after the job's records were last told it.
+func signalledExit(sub string) bool {
+	if sub == "" {
+		return false
+	}
+	if _, err := os.Lstat(filepath.Join(sub, TermFile)); err != nil {
+		return false
+	}
+	r := readRecords(sub)
+	return r.term != nil && r.exit != nil && (r.exit.Problem == nil || r.exit.Problem.problem() == nil)
 }
 
 // hasExit reports whether the submission sub has its exit record.

@@ -502,6 +502,38 @@ func TestAllocation(t *testing.T) {
 	}
 }
 
+// TestLimitEnd checks that LimitEnd says when a job's allocation ends by
+// its time limit as it is now, from its start and its limit, which a
+// cancel, as it ends the job, leaves as they were; and nothing of a job
+// that hasn't started, or has no limit.
+func TestLimitEnd(t *testing.T) {
+	t.Parallel()
+	start := time.Now().Truncate(time.Second)
+	s, c := newScheduler(t, func(st *schedtest.State) {
+		st.Jobs = []*schedtest.Job{
+			{ID: 2, State: "RUNNING", Start: start, TimeLimit: 90},
+			{ID: 3, State: "PENDING", TimeLimit: 10},
+			{ID: 4, State: "RUNNING", Start: start},
+			{ID: 5, State: "CANCELLED", Start: start, End: start.Add(time.Minute), TimeLimit: 1500},
+		}
+	})
+	for id, want := range map[string]time.Time{
+		"2": start.Add(90 * time.Minute), "3": {}, "4": {}, "5": start.Add(25 * time.Hour),
+	} {
+		if end, err := s.LimitEnd(t.Context(), id); err != nil || !end.Equal(want) {
+			t.Errorf("LimitEnd(%s) = %v, %v, want %v", id, end, err, want)
+		}
+	}
+	for _, got := range c.Calls(t, "squeue") {
+		if len(got) != 3 || got[0] != "--noheader" || !strings.HasPrefix(got[1], "--jobs=") || got[2] != "--format=%S|%l" {
+			t.Errorf("squeue's arguments are %q", got)
+		}
+	}
+	if _, err := s.LimitEnd(t.Context(), "--all"); err == nil {
+		t.Error("LimitEnd of an ID that isn't one")
+	}
+}
+
 // TestTruncated checks that a command that writes more than the backend
 // reads fails, rather than giving part of what it wrote.
 func TestTruncated(t *testing.T) {
