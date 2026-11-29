@@ -48,7 +48,8 @@ tests that need a real one, as CI does: it builds a one-node Slurm cluster's
 image (`internal/slurmtest/testdata`), starts it in a privileged Docker
 container, and runs the tests there, as a user with your uid. `make
 test-slurm SLURM_ACCOUNTING=1` runs them again on a cluster that keeps
-accounting, and `SLURM_TESTFLAGS=-test.v` shows each test.
+accounting. A test that skips there fails the target, since every one of
+them has the cluster it needs.
 
 Tests run in FIPS 140-3 mode: `GODEBUG=fips140=only` comes from `go.mod`, and
 `make` builds against the certified module (`GOFIPS140=certified`), as releases
