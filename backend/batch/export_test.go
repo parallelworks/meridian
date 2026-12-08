@@ -36,3 +36,10 @@ func SetTouch(d *Driver, period time.Duration) {
 	d.init()
 	d.timing.touch = period
 }
+
+// SetStuck has d withdraw a job that pends for a reason that won't clear
+// once it has for stuck.
+func SetStuck(d *Driver, stuck time.Duration) {
+	d.init()
+	d.timing.stuck = stuck
+}

@@ -150,6 +150,70 @@ jobs:
           SSHD: /usr/sbin/sshd
         run: make test-openssh
 
+  # The slurm backend's tests against a real Slurm cluster, as well as
+  # against the fake one the other jobs' tests run (internal/schedtest):
+  # Ubuntu 24.04's Slurm 23.11, one node, in a container on the runner,
+  # once without accounting and once with it, slurmdbd and MariaDB. The
+  # container is privileged, in a cgroup namespace of its own, so that
+  # Slurm can limit each job's memory in a cgroup of its own, as the
+  # out-of-memory test needs; the runner is a VM thrown away after the
+  # job. Its image is built here, from internal/slurmtest/testdata, rather
+  # than pulled from a registry, which would take a token that can publish
+  # packages; and kept in the Actions cache, by the hash of what it is
+  # built from, so that most runs load it rather than build it again. The
+  # tests reach nothing beyond the runner, but the archive's snapshot the
+  # image's packages come from, and need no secret.
+  slurm:
+    name: slurm (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    # The image takes about 6 minutes to build, where the cache doesn't
+    # have it, and the tests about 10; the tests' own timeouts, 15
+    # minutes for each package, set in the Makefile, fire first.
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: no accounting
+            accounting: "0"
+          - variant: accounting
+            accounting: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - name: Restore the cluster's image
+        id: image
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/slurm-image.tar
+          key: slurm-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('internal/slurmtest/testdata/**') }}
+      - name: Load the cluster's image
+        if: steps.image.outputs.cache-hit == 'true'
+        run: docker load --input "$RUNNER_TEMP/slurm-image.tar"
+      - name: Build the cluster's image
+        if: steps.image.outputs.cache-hit != 'true'
+        run: |
+          docker build --tag meridian-test-slurm internal/slurmtest/testdata
+          docker save --output "$RUNNER_TEMP/slurm-image.tar" meridian-test-slurm
+      # The two variants can both build it, of which one keeps it: the
+      # other's save finds the key taken, which only warns.
+      - name: Keep the cluster's image
+        if: steps.image.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/slurm-image.tar
+          key: ${{ steps.image.outputs.cache-primary-key }}
+      - name: Test against a real Slurm cluster
+        env:
+          GODEBUG: fips140=only
+          SLURM_ACCOUNTING: ${{ matrix.accounting }}
+        run: make test-slurm SLURM_ACCOUNTING="$SLURM_ACCOUNTING" SLURM_IMAGE_BUILT=1
+
   # The other jobs run on Linux, where the parser of macOS's list of TCP
   # sockets, which tells who listens at the port a session's service is
   # at, meets only fixtures made from macOS's headers (internal/sockowner):
