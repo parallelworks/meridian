@@ -5597,14 +5597,21 @@ takes no jobs (`scheduler_partition_unknown`,
 calls](#workflows-a-step-calls)). A member offers a job, of each node, as
 a job's resources are each node's, what it declares, or else what one
 node of its partition has of all the job asks at once, as `scontrol show
-node` says, a node drained or down among them, which comes back: its
-CPUs and memory but those it keeps for the system (`CPUEfctv`, or
-`CPUSpecList`, and `MemSpecLimit`), and its GPUs of the member's
-`gpu-type`, or of any where it names none, but for what the partition
-allows a job of a node (`MaxCPUsPerNode`, `MaxMemPerNode`,
+node` says of the nodes the partition names, a node drained or down
+among them, which comes back: its CPUs but those it keeps for the system
+(`CPUEfctv`, or `CPUSpecList`), its memory, but what it keeps for the
+system (`MemSpecLimit`) where Slurm gives jobs memory, as the cluster's
+`SelectTypeParameters`, or the partition's own, says, and its GPUs of the
+member's `gpu-type`, or of any where it names none, but for what the
+partition allows a job of a node (`MaxCPUsPerNode`, `MaxMemPerNode`,
 `MaxMemPerCPU`). A job no node holds is `resources_exceed_member`, of
-the first of its CPUs, memory and GPUs that no node holds with those
-before it. Of any other member, Slurm is asked when it
+what no node has enough of, with the most any has, or else of the first
+of its CPUs, memory and GPUs that a node holding all the rest has any
+of, with the most such a node has. A partition whose nodes can't be read,
+as of a list of them too long to ask about, or more than a command's
+output is read of, offers what Slurm decides, as one of no nodes does;
+and a FUTURE node, which `scontrol` doesn't show, offers nothing, though
+`sbatch` would queue a job only it could hold. Of any other member, Slurm is asked when it
 would start the job, as `sbatch --test-only` estimates it, with the
 options and the script the job would be submitted with: a job it would
 start within ten seconds starts now, and any other would queue. The ten
@@ -5615,8 +5622,10 @@ submitted, only where `sbatch` would refuse to submit the same job too:
 its own refusal of an option, and those of the controller's that were
 captured refusing both alike: a constraint no node has, an account the
 user has no association with or a QoS that isn't there, where
-accounting enforces them, and a time limit or a node count the
-partition doesn't allow, where it enforces its limits. Any other, as
+accounting enforces them, and what the partition doesn't allow, where
+it enforces its limits: a longer time, or more processors than it has,
+where `EnforcePartLimits` is `ALL`, and more nodes than its `MaxNodes`,
+where it is `ANY` or `ALL`. Any other, as
 `Requested node configuration is not available`, which `--test-only`
 says alike of a job whose nodes are drained, down or reserved, which
 `sbatch` takes and Slurm holds, and of one no node could ever run, is no

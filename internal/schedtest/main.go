@@ -569,6 +569,7 @@ func (s *State) scontrol(args []string, out, errOut io.Writer) (int, error) {
 			{"ClusterName", s.Cluster},
 			{"KillWait", strconv.FormatFloat(s.KillWait, 'f', -1, 64) + " sec"},
 			{"MinJobAge", strconv.FormatFloat(s.MinJobAge, 'f', -1, 64) + " sec"},
+			{"SelectTypeParameters", cmp.Or(s.SelectTypeParameters, "CR_CPU_MEMORY")},
 			{"SlurmctldHost[0]", cmp.Or(s.Controller, "n1")},
 			{"SLURM_VERSION", s.Version},
 			{"SrunPortRange", cmp.Or(s.SrunPortRange, "0-0")},
@@ -577,10 +578,13 @@ func (s *State) scontrol(args []string, out, errOut io.Writer) (int, error) {
 		}
 		fmt.Fprint(out, "\nSlurmctld(primary) at n1 is UP\n")
 		return 0, nil
-	case slices.Equal(words, []string{"show", "node"}):
+	case len(words) <= 3 && slices.Equal(words[:min(len(words), 2)], []string{"show", "node"}):
 		// Each node, of every partition that has it, or the default node
 		// of one that names none, as a line of its own (testdata's 36, 50),
-		// with a Reason that reads as a key, as an administrator's can.
+		// with a Reason that reads as a key, as an administrator's can; or
+		// those of a list, its names separated by commas, and exit 1, and
+		// say on standard output that one isn't found, where one isn't
+		// there (62e).
 		var names []string
 		nodes, parts := map[string]Node{}, map[string][]string{}
 		for _, p := range s.Partitions {
@@ -598,6 +602,17 @@ func (s *State) scontrol(args []string, out, errOut io.Writer) (int, error) {
 				}
 			}
 		}
+		code := 0
+		if len(words) == 3 {
+			asked := strings.Split(words[2], ",")
+			for _, name := range asked {
+				if _, ok := nodes[name]; !ok {
+					code = 1
+					defer fmt.Fprintf(out, "Node %s not found\n", name)
+				}
+			}
+			names = slices.DeleteFunc(names, func(n string) bool { return !slices.Contains(asked, n) })
+		}
 		for _, name := range names {
 			n := nodes[name]
 			spec := ""
@@ -609,7 +624,7 @@ func (s *State) scontrol(args []string, out, errOut io.Writer) (int, error) {
 				"Weight=1 Partitions=%s Reason=fake Partitions=elsewhere\n",
 				n.Name, cmpOr(n.CPUEfctv, n.CPUs), n.CPUs, cmpOr(n.Gres, "(null)"), n.Name, n.Name, n.Memory, n.CPUs, spec, strings.Join(parts[n.Name], ","))
 		}
-		return 0, nil
+		return code, nil
 	case slices.Equal(words, []string{"show", "federation"}):
 		// A cluster of no federation prints nothing.
 		if s.Federation != "" {
@@ -624,15 +639,23 @@ func (s *State) scontrol(args []string, out, errOut io.Writer) (int, error) {
 			}
 			listed = true
 			yes := map[bool]string{true: "YES", false: "NO"}
+			names := []string{"n1"}
+			if len(p.Nodes) > 0 {
+				names = nil
+				for _, n := range p.Nodes {
+					names = append(names, n.Name)
+				}
+			}
 			mem := "MaxMemPerNode=" + cmpOr(p.MaxMemPerNode, "UNLIMITED")
 			if p.MaxMemPerCPU != "" {
 				mem = "MaxMemPerCPU=" + p.MaxMemPerCPU
 			}
 			fmt.Fprintf(out, "PartitionName=%s AllowGroups=ALL AllowAccounts=ALL AllowQos=ALL AllocNodes=ALL Default=%s QoS=N/A DefaultTime=%s "+
 				"DisableRootJobs=NO ExclusiveUser=NO GraceTime=0 Hidden=%s MaxNodes=UNLIMITED MaxTime=%s MinNodes=0 LLN=NO MaxCPUsPerNode=%s "+
-				"Nodes=n1 PriorityJobFactor=1 PriorityTier=1 RootOnly=NO ReqResv=NO OverSubscribe=NO OverTimeLimit=NONE PreemptMode=OFF State=%s "+
-				"TotalCPUs=2 TotalNodes=1 SelectTypeParameters=NONE JobDefaults=(null) DefMemPerNode=UNLIMITED %s\n",
-				p.Name, yes[p.Default], p.DefaultTime, yes[p.Hidden], p.MaxTime, cmpOr(p.MaxCPUsPerNode, "UNLIMITED"), p.State, mem)
+				"Nodes=%s PriorityJobFactor=1 PriorityTier=1 RootOnly=NO ReqResv=NO OverSubscribe=NO OverTimeLimit=NONE PreemptMode=OFF State=%s "+
+				"TotalCPUs=2 TotalNodes=1 SelectTypeParameters=%s JobDefaults=(null) DefMemPerNode=UNLIMITED %s\n",
+				p.Name, yes[p.Default], p.DefaultTime, yes[p.Hidden], p.MaxTime, cmpOr(p.MaxCPUsPerNode, "UNLIMITED"),
+				strings.Join(names, ","), p.State, cmpOr(p.SelectTypeParameters, "NONE"), mem)
 		}
 		if !listed && len(words) == 3 {
 			fmt.Fprintf(errOut, "Partition %s not found\n", words[2])

@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -299,11 +300,26 @@ func (s *Scheduler) Info(ctx context.Context) (*batch.Info, error) {
 	return info, nil
 }
 
+// memorySelected reports whether SelectTypeParameters, as scontrol shows
+// a cluster's or a partition's, as CR_CPU_MEMORY or CR_CORE, gives jobs
+// memory: one of its values is CR_MEMORY, or another of _MEMORY, in any
+// case (testdata's 60, 65, 66, 71).
+func memorySelected(value string) bool {
+	for v := range strings.SplitSeq(strings.ToUpper(value), ",") {
+		if v == "CR_MEMORY" || strings.HasPrefix(v, "CR_") && strings.HasSuffix(v, "_MEMORY") {
+			return true
+		}
+	}
+	return false
+}
+
 // parseConfig reads scontrol show config's output. Accounting is on
 // unless its storage is none, which 23.02 and later show as (null). A
 // controller is SlurmctldHost[n]'s address, where it gives one in
 // parentheses, or its name; and SrunPortRange the ports compute nodes
-// connect to a login node at, or 0-0 for any.
+// connect to a login node at, or 0-0 for any. Memory is given to jobs
+// where SelectTypeParameters says (memorySelected), and not where it
+// doesn't, or isn't shown.
 func parseConfig(out string) *batch.Info {
 	info := new(batch.Info)
 	for line := range strings.Lines(out) {
@@ -319,6 +335,8 @@ func parseConfig(out string) *batch.Info {
 			info.Cluster = value
 		case "AccountingStorageType":
 			info.Accounting = strings.HasPrefix(value, "accounting_storage/") && value != "accounting_storage/none"
+		case "SelectTypeParameters":
+			info.MemoryConsumable = memorySelected(value)
 		case "SrunPortRange":
 			if first, last, ok := PortRange(value); ok {
 				info.FirstPort, info.LastPort = first, last
@@ -412,6 +430,10 @@ func parsePartitions(out string) []partition {
 		if !ok1 || !ok2 {
 			p.err = fmt.Errorf("slurm: the partition %s has a MaxTime %q or a DefaultTime %q that can't be read", p.Name, fields["MaxTime"], fields["DefaultTime"])
 		}
+		p.Nodes = fields["Nodes"]
+		if sel := fields["SelectTypeParameters"]; sel != "" && sel != "NONE" {
+			p.OwnSelect, p.MemoryConsumable = true, memorySelected(sel)
+		}
 		p.MaxCPUsPerNode = limit(fields["MaxCPUsPerNode"], 1)
 		p.MaxMemPerNode = limit(fields["MaxMemPerNode"], 1<<20)
 		p.MaxMemPerCPU = limit(fields["MaxMemPerCPU"], 1<<20)
@@ -462,20 +484,45 @@ func duration(s string) (int64, bool) {
 	return days*86400 + total, true
 }
 
-// Nodes asks scontrol, of every node, those of the partition named, and
-// what each has (parseNodes): one command, of every node, as the
-// partitions a node is of are among what it shows, a hidden one's with
-// --all (testdata's 36, 36b). sinfo's CPUs and memory leave out nothing
-// a node keeps for the system (51), which Slurm gives no job (52, 54).
-func (s *Scheduler) Nodes(ctx context.Context, partition string) ([]batch.Node, error) {
-	if !namePattern.MatchString(partition) {
-		return nil, fmt.Errorf("slurm: %q isn't a partition's name", partition)
+// maxHostlist is the longest list of a partition's nodes that Nodes asks
+// scontrol of, as one argument; a partition's of more, as of many nodes
+// not named by ranges, is one whose nodes it can't tell.
+const maxHostlist = 64 << 10
+
+// hostlistPattern is a list of nodes as Slurm writes one, as n[1-3,9] or
+// gpu01,cpu[1-4]: what the partition's Nodes holds, given scontrol as it
+// is, which must hold nothing else, nor start with -.
+var hostlistPattern = regexp.MustCompile(`^[A-Za-z0-9_.][A-Za-z0-9_.\-\[\],]*$`)
+
+// Nodes asks scontrol what each node of the partition p has
+// (parseNodes): the nodes its Nodes names, as a list of them, which
+// scontrol takes, as one argument, in each release (testdata's 61, 62),
+// with --all, so that a hidden partition is named among each node's. A
+// FUTURE node, which a partition's list can name, isn't shown: scontrol
+// says it isn't found, on its standard output, and exits 1, having shown
+// the others (62, 62e, 62f), which count; as no node does of a list of
+// only such nodes (62d). A
+// partition of no nodes, of a list too long to ask of, or whose nodes
+// are more than scontrol's output is read of (maxOutput), has none that
+// can be told, which leaves what a job may ask to Slurm.
+func (s *Scheduler) Nodes(ctx context.Context, p batch.Partition) ([]batch.Node, error) {
+	if p.Nodes == "" || p.Nodes == "(null)" || len(p.Nodes) > maxHostlist {
+		return nil, nil
 	}
-	out, err := s.query(ctx, "scontrol", []string{"--all", "--oneliner", "show", "node"})
-	if err != nil {
+	if !hostlistPattern.MatchString(p.Nodes) {
+		return nil, fmt.Errorf("slurm: the partition %s names its nodes %q, which isn't a list of them", p.Name, batch.Said(p.Nodes))
+	}
+	out, err := s.query(ctx, "scontrol", []string{"--all", "--oneliner", "show", "node", p.Nodes})
+	if ee, ok := errors.AsType[*exitError](err); ok && strings.TrimSpace(ee.stderr) == "" {
+		err = nil
+	}
+	switch {
+	case errors.Is(err, errTruncated):
+		return nil, nil
+	case err != nil:
 		return nil, err
 	}
-	return parseNodes(out, partition), nil
+	return parseNodes(out, p.Name), nil
 }
 
 // parseNodes reads scontrol --oneliner show node's output, a line of
@@ -483,11 +530,12 @@ func (s *Scheduler) Nodes(ctx context.Context, partition string) ([]batch.Node, 
 // node's Reason, later, can hold text of any kind; and returns what each
 // of the partition named has (21, 36, 50): its CPUs, CPUEfctv, of 23.02
 // and later, or else CPUTot but those of CPUSpecList, which are kept for
-// the system; its memory, RealMemory, in megabytes, but MemSpecLimit,
-// which is kept for the system; and its GPUs, of Gres, as gpu:tesla:2 or
-// gpu:2(S:0-1), each separated by a comma, or (null) for none. What
-// can't be read is unknown, as a node's GPUs where one of its gpu gres
-// can't be.
+// the system; its memory, RealMemory, in megabytes, and what of it is
+// kept for the system, MemSpecLimit, which Slurm keeps from jobs only
+// where it gives them memory (63, 67); and its GPUs, of Gres, as
+// gpu:tesla:2 or gpu:2(S:0-1), each separated by a comma, or (null) for
+// none. What can't be read is unknown, as a node's GPUs where one of its
+// gpu gres can't be.
 func parseNodes(out, partition string) []batch.Node {
 	var nodes []batch.Node
 	for line := range strings.Lines(out) {
@@ -515,11 +563,12 @@ func parseNodes(out, partition string) []batch.Node {
 		}
 		n.CPUs, n.KnownCPUs = cpus, known && cpus > 0
 		mem, known := count(fields["RealMemory"])
+		var kept int64
 		if spec, ok := fields["MemSpecLimit"]; ok {
-			kept, ok := count(spec)
-			mem, known = mem-kept, known && ok
+			kept, ok = count(spec)
+			known = known && ok && kept <= mem
 		}
-		n.Memory, n.KnownMemory = mem<<20, known && mem > 0 && mem < 1<<43
+		n.Memory, n.MemSpec, n.KnownMemory = mem<<20, kept<<20, known && mem > 0 && mem < 1<<43
 		if gres, ok := fields["Gres"]; ok {
 			n.GPUs, n.KnownGPUs = gpus(gres)
 		}

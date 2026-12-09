@@ -88,9 +88,11 @@ type Scheduler interface {
 	// Partition returns the partition named, or the cluster's default for
 	// "", and false where there is none.
 	Partition(ctx context.Context, name string) (Partition, bool, error)
-	// Nodes returns what each node of the partition named has, which Probe
-	// offers a job where its member doesn't declare what it offers.
-	Nodes(ctx context.Context, partition string) ([]Node, error)
+	// Nodes returns what each node of the partition p has, which Probe
+	// offers a job where its member doesn't declare what it offers; or
+	// none where it can't tell them, as of a partition of too many nodes
+	// to read, which leaves what a job may ask to the scheduler.
+	Nodes(ctx context.Context, p Partition) ([]Node, error)
 	// Submit submits job, and returns its ID. A refusal that submitting
 	// again won't change is a *Rejected.
 	Submit(ctx context.Context, job *Job) (string, error)
@@ -199,6 +201,11 @@ type Info struct {
 	// connect to its login nodes at, as Slurm's SrunPortRange says, which
 	// a site's firewall opens; or 0 for any.
 	FirstPort, LastPort int
+	// MemoryConsumable says whether the scheduler gives jobs a node's
+	// memory, as it gives them its CPUs, and so keeps from them what a
+	// node keeps for the system (Node.MemSpec), but in a partition that
+	// says otherwise (Partition.OwnSelect).
+	MemoryConsumable bool
 }
 
 // A Partition is a partition, or a PBS queue.
@@ -214,14 +221,23 @@ type Partition struct {
 	// MaxMemPerNode the most memory, in bytes, or MaxMemPerCPU the most
 	// for each CPU it gets there; each 0 for no limit.
 	MaxCPUsPerNode, MaxMemPerNode, MaxMemPerCPU int64
+	// Nodes names its nodes, as its scheduler names a list of them, as
+	// n[1-4], or "" for none.
+	Nodes string
+	// OwnSelect says whether the partition says itself whether its jobs
+	// are given memory, which MemoryConsumable then says, in place of the
+	// cluster's (Info.MemoryConsumable).
+	OwnSelect, MemoryConsumable bool
 }
 
-// A Node is what one of a partition's nodes has: its CPUs, its memory, in
-// bytes, and its GPUs, by their type, "" for those without one; each
-// known only where its Known says.
+// A Node is what one of a partition's nodes has: its CPUs, but those it
+// keeps for the system, its memory, and of it, MemSpec, what it keeps for
+// the system, which its jobs are kept from only where they are given
+// memory (Info.MemoryConsumable), each in bytes, and its GPUs, by their
+// type, "" for those without one; each known only where its Known says.
 type Node struct {
-	CPUs, Memory int64
-	GPUs         map[string]int64
+	CPUs, Memory, MemSpec int64
+	GPUs                  map[string]int64
 	// KnownCPUs, KnownMemory and KnownGPUs say which of them the scheduler
 	// said, or could be read.
 	KnownCPUs, KnownMemory, KnownGPUs bool
@@ -775,11 +791,19 @@ func (d *Driver) offers(ctx context.Context, m *backend.Member, s *Settings, p P
 	if undeclared == ([3]int64{}) {
 		return nil, nil
 	}
-	nodes, err := d.partitionNodes(ctx, p.Name)
+	info, err := d.info(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return nodeProblem(m, s, p, nodes, undeclared), nil
+	nodes, err := d.partitionNodes(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	memory := info.MemoryConsumable
+	if p.OwnSelect {
+		memory = p.MemoryConsumable
+	}
+	return nodeProblem(m, s, p, nodes, memory, undeclared), nil
 }
 
 // conflict returns scheduler_directive_conflict for the first of m's

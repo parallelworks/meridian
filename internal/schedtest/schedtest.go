@@ -81,6 +81,9 @@ type State struct {
 	SrunPortRange string `json:"srunPortRange,omitzero"`
 	// TestOnly is what sbatch --test-only says of a job.
 	TestOnly TestOnly `json:"testOnly,omitzero"`
+	// SelectTypeParameters is scontrol show config's, or CR_CPU_MEMORY,
+	// make test-slurm's cluster's, for "".
+	SelectTypeParameters string `json:"selectTypeParameters,omitzero"`
 }
 
 // TestOnly is what sbatch --test-only says of a job: that it would start
@@ -107,6 +110,8 @@ type Partition struct {
 	MaxCPUsPerNode string `json:"maxCPUsPerNode,omitzero"`
 	MaxMemPerNode  string `json:"maxMemPerNode,omitzero"`
 	MaxMemPerCPU   string `json:"maxMemPerCPU,omitzero"`
+	// SelectTypeParameters is its own, or NONE for "".
+	SelectTypeParameters string `json:"selectTypeParameters,omitzero"`
 	// Nodes are its nodes, or, for none, one: n1, of 2 CPUs and 4000
 	// megabytes, without gres.
 	Nodes []Node `json:"nodes,omitempty"`

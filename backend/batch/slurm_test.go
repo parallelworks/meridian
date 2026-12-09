@@ -465,7 +465,7 @@ func TestSlurmProbe(t *testing.T) {
 	}
 	nodes := 0
 	for _, args := range c.Calls(t, "scontrol") {
-		if slices.Equal(args, []string{"--all", "--oneliner", "show", "node"}) {
+		if slices.Equal(args, []string{"--all", "--oneliner", "show", "node", "n1"}) {
 			nodes++
 		}
 	}
@@ -473,7 +473,8 @@ func TestSlurmProbe(t *testing.T) {
 		t.Errorf("scontrol show node was asked %d times", nodes)
 	}
 	// A job fits a node that has all it asks, but for what the node keeps
-	// for the system.
+	// for the system, where the cluster gives jobs memory, as the fake's
+	// does.
 	d, _, _ = slurmDriver(t, func(s *schedtest.State) {
 		s.Partitions[0].Nodes = []schedtest.Node{
 			{Name: "n1", CPUs: "8", CPUEfctv: "6", Memory: "1000"},
@@ -481,6 +482,7 @@ func TestSlurmProbe(t *testing.T) {
 		}
 	})
 	for _, tc := range []struct {
+		cr, part string
 		asks     backend.Resources
 		resource string
 		offers   int64
@@ -489,8 +491,22 @@ func TestSlurmProbe(t *testing.T) {
 		{asks: backend.Resources{MilliCPU: 2000, Memory: 60000 << 20}},
 		{asks: backend.Resources{MilliCPU: 7000}, resource: "cpu", offers: 6000},
 		{asks: backend.Resources{Memory: 60001 << 20}, resource: "memory", offers: 60000 << 20},
-		{asks: backend.Resources{MilliCPU: 3000, Memory: 2000 << 20}, resource: "memory", offers: 1000 << 20},
+		{asks: backend.Resources{MilliCPU: 3000, Memory: 2000 << 20}, resource: "cpu", offers: 2000},
+		{cr: "CR_CPU", asks: backend.Resources{Memory: 64000 << 20}},
+		{cr: "CR_CPU", asks: backend.Resources{Memory: 64001 << 20}, resource: "memory", offers: 64000 << 20},
+		// A partition's own, which says otherwise than the cluster's (69).
+		{part: "CR_CORE", asks: backend.Resources{Memory: 64000 << 20}},
+		{cr: "CR_CPU", part: "CR_CORE_MEMORY", asks: backend.Resources{Memory: 60001 << 20}, resource: "memory", offers: 60000 << 20},
 	} {
+		if tc.cr != "" || tc.part != "" {
+			// Where it doesn't, as of CR_CPU, a node's memory kept for the
+			// system isn't kept from its jobs (testdata's 63).
+			d, _, _ = slurmDriver(t, func(s *schedtest.State) {
+				s.SelectTypeParameters = tc.cr
+				s.Partitions[0].SelectTypeParameters = tc.part
+				s.Partitions[0].Nodes = []schedtest.Node{{Name: "n2", CPUs: "2", Memory: "64000", MemSpecLimit: "4000"}}
+			})
+		}
 		fit, err := d.Probe(t.Context(), member, backend.Demand{Resources: tc.asks})
 		switch {
 		case err != nil:

@@ -300,7 +300,7 @@ func TestProbeOffers(t *testing.T) {
 		{name: "declared less", declared: backend.Resources{GPU: 1}, asks: backend.Resources{GPU: 2}, resource: "gpu", offers: 1},
 		// The CPUs of the first node, the memory of the second: neither
 		// holds both.
-		{name: "cpu and memory of two nodes", asks: backend.Resources{MilliCPU: 8000, Memory: 64 << 30}, resource: "memory", offers: 32 << 30},
+		{name: "cpu and memory of two nodes", asks: backend.Resources{MilliCPU: 8000, Memory: 64 << 30}, resource: "cpu", offers: 4000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -353,10 +353,13 @@ func TestProbeOffers(t *testing.T) {
 }
 
 // TestNodeProblem checks that a job fits only a node that offers all it
-// asks at once: of a node of 2 CPUs and much memory, and one of 4 CPUs and
-// little, 4 CPUs and much memory is resources_exceed_member, naming the
-// first resource, of cpu, memory and gpu, no node offers with those before
-// it; that what a node doesn't say, the scheduler decides; and that a
+// asks at once: of a node of 2 CPUs and much memory, and one of 4 CPUs,
+// little memory and GPUs, 4 CPUs and much memory is
+// resources_exceed_member, naming what no node has enough of, with the
+// most any has, or else the first resource a node holding the rest has
+// some of, with the most such a node has; that what a node keeps for the
+// system is kept from a job only where the partition gives jobs memory;
+// that what a node doesn't say, the scheduler decides; and that a
 // partition of no nodes offers what the scheduler decides.
 func TestNodeProblem(t *testing.T) {
 	t.Parallel()
@@ -365,24 +368,33 @@ func TestNodeProblem(t *testing.T) {
 		return Node{CPUs: cpus, Memory: memory, GPUs: gpus, KnownCPUs: true, KnownMemory: true, KnownGPUs: true}
 	}
 	nodes := []Node{node(2, 57968<<20, nil), node(4, 1000<<20, map[string]int64{"a100": 2})}
+	kept := node(2, 1000<<20, nil)
+	kept.MemSpec = 200 << 20
 	for _, tc := range []struct {
 		name     string
 		gpuType  string
 		nodes    []Node
+		memory   bool
 		asks     [3]int64
 		resource string
 		offers   int64
 	}{
 		{name: "the first node", nodes: nodes, asks: [3]int64{2000, 2000 << 20, 0}},
 		{name: "the second node", nodes: nodes, asks: [3]int64{4000, 1000 << 20, 2}},
-		{name: "none holds both", nodes: nodes, asks: [3]int64{4000, 2000 << 20, 0}, resource: "memory", offers: 1000 << 20},
+		{name: "none holds both", nodes: nodes, asks: [3]int64{4000, 2000 << 20, 0}, resource: "cpu", offers: 2000},
 		{name: "none holds the cpus", nodes: nodes, asks: [3]int64{5000, 0, 0}, resource: "cpu", offers: 4000},
-		{name: "none holds the gpus with the memory", nodes: nodes, asks: [3]int64{0, 2000 << 20, 1}, resource: "gpu", offers: 0},
+		{name: "none holds the gpus with the memory", nodes: nodes, asks: [3]int64{0, 2000 << 20, 1}, resource: "memory", offers: 1000 << 20},
 		{name: "of the member's type", gpuType: "v100", nodes: nodes, asks: [3]int64{0, 0, 1}, resource: "gpu", offers: 0},
 		{name: "memory unknown", nodes: []Node{node(2, 0, nil), {CPUs: 4, KnownCPUs: true, KnownGPUs: true}}, asks: [3]int64{4000, 2000 << 20, 0}},
 		{name: "no nodes", asks: [3]int64{64000, 0, 0}},
+		{name: "memory kept, given", nodes: []Node{kept}, memory: true, asks: [3]int64{0, 900 << 20, 0}, resource: "memory", offers: 800 << 20},
+		// The memory a node of CPUs offers, not the none a node of memory,
+		// all of whose CPUs it keeps, offers.
+		{name: "a node of no CPUs to give", nodes: []Node{node(8, 1000<<20, nil), node(0, 4000<<20, nil)}, asks: [3]int64{4000, 2000 << 20, 0}, resource: "memory", offers: 1000 << 20},
+		{name: "memory kept, not given", nodes: []Node{kept}, asks: [3]int64{0, 900 << 20, 0}},
+		{name: "memory kept, not given, more", nodes: []Node{kept}, asks: [3]int64{0, 1001 << 20, 0}, resource: "memory", offers: 1000 << 20},
 	} {
-		got := nodeProblem(m, &Settings{GPUType: tc.gpuType}, Partition{}, tc.nodes, tc.asks)
+		got := nodeProblem(m, &Settings{GPUType: tc.gpuType}, Partition{}, tc.nodes, tc.memory, tc.asks)
 		if tc.resource == "" {
 			if got != nil {
 				t.Errorf("%s: %v", tc.name, got)

@@ -100,9 +100,9 @@ func TestFixturePartitions(t *testing.T) {
 		out, _, _ := captured(t, release, "03-scontrol-show-partition")
 		ps := parsePartitions(out)
 		want := []batch.Partition{
-			{Name: "debug", State: "UP", Up: true, MaxSeconds: 600, DefaultSeconds: 300},
-			{Name: "down", State: "DOWN"},
-			{Name: "hidden", State: "UP", Up: true},
+			{Name: "debug", State: "UP", Up: true, MaxSeconds: 600, DefaultSeconds: 300, Nodes: "n1"},
+			{Name: "down", State: "DOWN", Nodes: "n1"},
+			{Name: "hidden", State: "UP", Up: true, Nodes: "n1"},
 		}
 		var got []batch.Partition
 		for _, p := range ps {

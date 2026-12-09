@@ -156,19 +156,19 @@ func (d *Driver) estimate(ctx context.Context, job *Job) (time.Time, error) {
 	})
 }
 
-// partitionNodes returns what the partition named's nodes have, kept for a
-// while, as its partition is.
-func (d *Driver) partitionNodes(ctx context.Context, name string) ([]Node, error) {
+// partitionNodes returns what the partition p's nodes have, kept for a
+// while, by its name, as its partition is.
+func (d *Driver) partitionNodes(ctx context.Context, p Partition) ([]Node, error) {
 	d.init()
 	d.partsMu.Lock()
-	c := d.nodes[name]
+	c := d.nodes[p.Name]
 	if c == nil {
 		c = new(cached[[]Node])
-		d.nodes[name] = c
+		d.nodes[p.Name] = c
 	}
 	d.partsMu.Unlock()
 	return c.get(ctx, d.timing.facts, d.timing.failed, d.timing.refresh, func(ctx context.Context) ([]Node, error) {
-		return d.Scheduler.Nodes(ctx, name)
+		return d.Scheduler.Nodes(ctx, p)
 	})
 }
 
@@ -180,15 +180,22 @@ var resourceNames = [3]string{"cpu", "memory", "gpu"}
 // partition p, of nodes, offers a job of m's settings s all that asks
 // asks of a node, of CPUs in thousandths, memory and GPUs, 0 for what it
 // doesn't ask, as a job's resources are each node's; or nil where one
-// does. A node offers its CPUs, but for MaxCPUsPerNode, its memory, but for
-// MaxMemPerNode, and MaxMemPerCPU of each CPU it offers, and its GPUs of
-// s's type, or of any where it names none; what it doesn't say is
-// unknown, and the scheduler decides it, as it does of a partition of no
-// nodes. A drained or down node counts, as one that comes back. The
-// resource named is the first, of cpu, memory and gpu, that no node
-// offers enough of with all of those before it, and its offer the most of
-// it such a node has.
-func nodeProblem(m *backend.Member, s *Settings, p Partition, nodes []Node, asks [3]int64) *problem.Problem {
+// does. A node offers its CPUs, but for MaxCPUsPerNode, its memory, but
+// for what it keeps for the system where the partition gives jobs memory
+// (memory), for MaxMemPerNode, and for MaxMemPerCPU of each CPU it
+// offers, and its GPUs of s's type, or of any where it names none; what
+// it doesn't say is unknown, and the scheduler decides it, as it does of
+// a partition of no nodes. A drained or down node counts, as one that
+// comes back.
+//
+// The problem names a resource and an offer a node makes that the job
+// can't take: the first, of cpu, memory and gpu, that no node has enough
+// of, with the most any node has; or else, where each fits some node but
+// none holds them all, the first that some node holding all the job's
+// other asks has any of, with the most such a node has, as of a job of
+// much memory and a GPU, where the nodes of GPUs have little memory: the
+// memory a node with the GPU offers.
+func nodeProblem(m *backend.Member, s *Settings, p Partition, nodes []Node, memory bool, asks [3]int64) *problem.Problem {
 	if len(nodes) == 0 {
 		return nil
 	}
@@ -205,7 +212,11 @@ func nodeProblem(m *backend.Member, s *Settings, p Partition, nodes []Node, asks
 	offers := make([]offer, len(nodes))
 	for i, n := range nodes {
 		cpus := capped(n.CPUs, p.MaxCPUsPerNode)
-		mem := capped(n.Memory, p.MaxMemPerNode)
+		mem := n.Memory
+		if memory {
+			mem -= n.MemSpec
+		}
+		mem = capped(mem, p.MaxMemPerNode)
 		if p.MaxMemPerCPU > 0 {
 			mem = min(mem, cpus*p.MaxMemPerCPU)
 		}
@@ -221,29 +232,50 @@ func nodeProblem(m *backend.Member, s *Settings, p Partition, nodes []Node, asks
 		}
 	}
 	fits := func(o offer, r int) bool { return asks[r] == 0 || !o.known[r] || o.value[r] >= asks[r] }
+	holds := func(o offer, but int) bool {
+		for r := range asks {
+			if r != but && !fits(o, r) {
+				return false
+			}
+		}
+		return true
+	}
 	for _, o := range offers {
-		if fits(o, 0) && fits(o, 1) && fits(o, 2) {
+		if holds(o, -1) {
 			return nil
 		}
 	}
-	candidates := offers
+	exceeds := func(r int, most int64) *problem.Problem {
+		return problems.ResourcesExceedMember.Problem(problems.Params{"member": m.Name, "resource": resourceNames[r], "asks": asks[r], "offers": most})
+	}
 	for r := range asks {
-		var next []offer
-		for _, o := range candidates {
-			if fits(o, r) {
-				next = append(next, o)
-			}
-		}
-		if len(next) == 0 {
+		if asks[r] > 0 && !slices.ContainsFunc(offers, func(o offer) bool { return fits(o, r) }) {
 			var most int64
-			for _, o := range candidates {
+			for _, o := range offers {
 				most = max(most, o.value[r])
 			}
-			return problems.ResourcesExceedMember.Problem(problems.Params{"member": m.Name, "resource": resourceNames[r], "asks": asks[r], "offers": most})
+			return exceeds(r, most)
 		}
-		candidates = next
 	}
-	return nil
+	first := -1
+	for r := range asks {
+		if asks[r] == 0 {
+			continue
+		}
+		var most int64
+		for _, o := range offers {
+			if holds(o, r) {
+				most = max(most, o.value[r])
+			}
+		}
+		if most > 0 {
+			return exceeds(r, most)
+		}
+		if first < 0 {
+			first = r
+		}
+	}
+	return exceeds(first, 0)
 }
 
 // estimateJob returns the job Place would submit for demand on m, of the

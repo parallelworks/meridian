@@ -126,8 +126,8 @@ func TestPartition(t *testing.T) {
 			schedtest.Partition{Name: "odd", State: "UP", MaxTime: "forever", DefaultTime: "NONE"})
 	})
 	for name, want := range map[string]batch.Partition{
-		"":     {Name: "debug", State: "UP", Up: true},
-		"long": {Name: "long", State: "DRAIN", MaxSeconds: 2 * 86400, DefaultSeconds: 3600},
+		"":     {Name: "debug", State: "UP", Up: true, Nodes: "n1"},
+		"long": {Name: "long", State: "DRAIN", MaxSeconds: 2 * 86400, DefaultSeconds: 3600, Nodes: "n1"},
 	} {
 		if p, found, err := s.Partition(t.Context(), name); err != nil || !found || p != want {
 			t.Errorf("Partition(%q): %+v, %v, %v", name, p, found, err)

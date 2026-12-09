@@ -161,11 +161,11 @@ func (f *fakeScheduler) Estimate(_ context.Context, job *Job) (time.Time, error)
 	return f.start, nil
 }
 
-func (f *fakeScheduler) Nodes(_ context.Context, partition string) ([]Node, error) {
+func (f *fakeScheduler) Nodes(_ context.Context, p Partition) ([]Node, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.nodesAsked = append(f.nodesAsked, partition)
-	return f.nodes[partition], nil
+	f.nodesAsked = append(f.nodesAsked, p.Name)
+	return f.nodes[p.Name], nil
 }
 
 func (f *fakeScheduler) Submit(_ context.Context, job *Job) (string, error) {

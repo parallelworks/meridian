@@ -82,6 +82,10 @@ func TestFixtureTestOnlyRefusals(t *testing.T) {
 		"18l-test-only-account-other":       "Invalid account or account/partition combination specified",
 		"18j-test-only-qos-nosuch":          "",
 		"18i-test-only-over-partition-time": "",
+		// More nodes than MaxNodes, of EnforcePartLimits NO, ANY and ALL.
+		"64a-test-only": "",
+		"70a-test-only": "Node count specification invalid",
+		"73a-test-only": "Node count specification invalid",
 	}
 	seen := 0
 	for _, release := range releases {
@@ -104,7 +108,7 @@ func TestFixtureTestOnlyRefusals(t *testing.T) {
 			}
 		}
 	}
-	if seen != 4*9+2 {
+	if seen != 4*12+2 {
 		t.Errorf("%d refusals were captured", seen)
 	}
 	for _, stderr := range []string{
@@ -131,7 +135,7 @@ func TestFixtureTestOnlyPairs(t *testing.T) {
 	shown := map[string]bool{}
 	queued := 0
 	for _, release := range releases {
-		names, err := filepath.Glob(filepath.Join("testdata", release, "[2-5][0-9]a-test-only.exit"))
+		names, err := filepath.Glob(filepath.Join("testdata", release, "[2-7][0-9]a-test-only.exit"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -235,7 +239,7 @@ func TestFixtureNodes(t *testing.T) {
 	t.Parallel()
 	n1 := batch.Node{CPUs: 2, Memory: 1000 << 20, GPUs: map[string]int64{"tesla": 2}, KnownCPUs: true, KnownMemory: true, KnownGPUs: true}
 	spec := n1
-	spec.CPUs, spec.Memory = 1, 800<<20
+	spec.CPUs, spec.MemSpec = 1, 200<<20
 	for _, release := range releases {
 		for name, want := range map[string]batch.Node{"21-scontrol-show-node-drained": n1, "36-scontrol-show-node": n1, "50-scontrol-show-node-spec": spec} {
 			out, _, code := captured(t, release, name)
@@ -269,7 +273,7 @@ func TestFixtureNodes(t *testing.T) {
 
 // nodeEqual reports whether a and b are the same.
 func nodeEqual(a, b batch.Node) bool {
-	return a.CPUs == b.CPUs && a.Memory == b.Memory && maps.Equal(a.GPUs, b.GPUs) &&
+	return a.CPUs == b.CPUs && a.Memory == b.Memory && a.MemSpec == b.MemSpec && maps.Equal(a.GPUs, b.GPUs) &&
 		a.KnownCPUs == b.KnownCPUs && a.KnownMemory == b.KnownMemory && a.KnownGPUs == b.KnownGPUs
 }
 
@@ -287,7 +291,7 @@ func TestParseNodes(t *testing.T) {
 		"NodeName=n2 CPUEfctv=6 CPUTot=8 RealMemory=1000 Gres=gpu:2(S:0-1)" + of:            {CPUs: 6, Memory: 1000 << 20, GPUs: map[string]int64{"": 2}, KnownCPUs: true, KnownMemory: true, KnownGPUs: true},
 		"NodeName=n3 CPUTot=8 RealMemory=1000 Gres=gpu:a100:4(S:0),gpu:v100:2,shard:8" + of: {CPUs: 8, Memory: 1000 << 20, GPUs: map[string]int64{"a100": 4, "v100": 2}, KnownCPUs: true, KnownMemory: true, KnownGPUs: true},
 		"NodeName=n4 CPUTot=8 CoreSpecCount=2 CPUSpecList=0-1,6 RealMemory=1000 MemSpecLimit=100 Gres=(null)" + of: {
-			CPUs: 5, Memory: 900 << 20, GPUs: map[string]int64{}, KnownCPUs: true, KnownMemory: true, KnownGPUs: true,
+			CPUs: 5, Memory: 1000 << 20, MemSpec: 100 << 20, GPUs: map[string]int64{}, KnownCPUs: true, KnownMemory: true, KnownGPUs: true,
 		},
 		"NodeName=n5 CPUTot=8 CoreSpecCount=2 RealMemory=1000 Gres=(null)" + of:             {CPUs: 8, Memory: 1000 << 20, GPUs: map[string]int64{}, KnownMemory: true, KnownGPUs: true},
 		"NodeName=n6 CPUTot=N/A RealMemory=x Gres=gpu:a100:1K" + of:                         {},
@@ -303,27 +307,105 @@ func TestParseNodes(t *testing.T) {
 	}
 }
 
-// TestNodes checks scontrol's arguments, what Nodes reads of the fake's
-// nodes, and that a partition's name that isn't one isn't given to it.
+// TestNodes checks scontrol's arguments, of the partition's nodes as it
+// names them, what Nodes reads of the fake's, a list's that names a node
+// that isn't shown, as a FUTURE one, among them; and that a list that
+// isn't one isn't given to scontrol, and that one too long to ask of, or
+// none, has no nodes that can be told.
 func TestNodes(t *testing.T) {
 	t.Parallel()
 	s, c := newScheduler(t, func(st *schedtest.State) {
 		st.Partitions[0].Nodes = []schedtest.Node{{Name: "n1", CPUs: "4", Memory: "8000", Gres: "gpu:a100:2"}, {Name: "n2", CPUs: "2", Memory: "4000", MemSpecLimit: "500"}}
 	})
-	got, err := s.Nodes(t.Context(), "debug")
-	if err != nil || len(got) != 2 || got[0].CPUs != 4 || got[0].GPUs["a100"] != 2 || got[1].Memory != 3500<<20 {
+	got, err := s.Nodes(t.Context(), batch.Partition{Name: "debug", Nodes: "n1,n2"})
+	if err != nil || len(got) != 2 || got[0].CPUs != 4 || got[0].GPUs["a100"] != 2 || got[1].Memory != 4000<<20 || got[1].MemSpec != 500<<20 {
 		t.Errorf("Nodes: %+v, %v", got, err)
 	}
-	if calls := c.Calls(t, "scontrol"); len(calls) != 1 || !slices.Equal(calls[0], []string{"--all", "--oneliner", "show", "node"}) {
+	if calls := c.Calls(t, "scontrol"); len(calls) != 1 || !slices.Equal(calls[0], []string{"--all", "--oneliner", "show", "node", "n1,n2"}) {
 		t.Errorf("scontrol was called with %q", calls)
 	}
-	// A list, which no partition's name is, is never asked of.
-	for _, name := range []string{"", "a,b", "a b"} {
-		if _, err := s.Nodes(t.Context(), name); err == nil {
-			t.Errorf("Nodes(%q)", name)
+	got, err = s.Nodes(t.Context(), batch.Partition{Name: "debug", Nodes: "n1,n9"})
+	if err != nil || len(got) != 1 || got[0].CPUs != 4 {
+		t.Errorf("Nodes of a list that names a node that isn't shown: %+v, %v", got, err)
+	}
+	for _, nodes := range []string{"-n1", "n1 n2", "n1;n2", "n[1-2]\n"} {
+		if _, err := s.Nodes(t.Context(), batch.Partition{Name: "debug", Nodes: nodes}); err == nil {
+			t.Errorf("Nodes of %q", nodes)
 		}
 	}
-	if n := len(c.Calls(t, "scontrol")); n != 1 {
+	for _, nodes := range []string{"", "(null)", strings.Repeat("n1,", maxHostlist/3+1)} {
+		if got, err := s.Nodes(t.Context(), batch.Partition{Name: "debug", Nodes: nodes}); err != nil || got != nil {
+			t.Errorf("Nodes of %.20q: %+v, %v", nodes, got, err)
+		}
+	}
+	if n := len(c.Calls(t, "scontrol")); n != 2 {
 		t.Errorf("scontrol was called %d times", n)
+	}
+}
+
+// TestFixtureSelect checks, in every release, whether jobs are given
+// memory, as scontrol show config's SelectTypeParameters says: not of
+// CR_CPU (60), and of CR_CORE_MEMORY and CR_CPU_MEMORY (65, 71); and of
+// a partition of its own CR_CORE, not, and of one that says NONE, as the
+// cluster (66); and each partition's nodes, as scontrol shows them, a
+// list, and what scontrol shows of the nodes of such a list, which has a
+// FUTURE node in it, and has it exit 1 (61, 62).
+func TestFixtureSelect(t *testing.T) {
+	t.Parallel()
+	for _, release := range releases {
+		for name, want := range map[string]bool{"60-scontrol-show-config": false, "65-scontrol-show-config": true, "71-scontrol-show-config": true} {
+			out, _, _ := captured(t, release, name)
+			if got := parseConfig(out).MemoryConsumable; got != want {
+				t.Errorf("%s %s: memory is given to jobs: %v", release, name, got)
+			}
+		}
+		out, _, _ := captured(t, release, "66-scontrol-show-partition")
+		parts := map[string]partition{}
+		for _, p := range parsePartitions(out) {
+			parts[p.Name] = p
+		}
+		if p := parts["own"]; !p.OwnSelect || p.MemoryConsumable {
+			t.Errorf("%s: the partition of CR_CORE: %+v", release, p)
+		}
+		if p := parts["debug"]; p.OwnSelect || p.Nodes != "n1" {
+			t.Errorf("%s: the partition of NONE: %+v", release, p)
+		}
+		if p := parts["multi"]; p.Nodes != "n[1-3,9]" || !hostlistPattern.MatchString(p.Nodes) {
+			t.Errorf("%s: the partition of four nodes: %+v", release, p)
+		}
+		out, _, code := captured(t, release, "62-scontrol-show-node-hostlist")
+		if got := parseNodes(out, "multi"); code != 1 || len(got) != 3 {
+			t.Errorf("%s: the nodes of n[1-3,9], of which n9 is FUTURE: %d, %+v", release, code, got)
+		}
+		// Of a node not shown, a line, Node n9 not found, on standard
+		// output, and nothing on standard error.
+		for _, name := range []string{"62d-scontrol-show-node-nosuch", "62e-scontrol-show-node-some-nosuch", "62f-scontrol-show-node-future"} {
+			if out, stderr, code := captured(t, release, name); code != 1 || !strings.HasSuffix(out, " not found\n") || stderr != "" {
+				t.Errorf("%s %s: %d, %q, %q", release, name, code, out, stderr)
+			}
+		}
+	}
+	for value, want := range map[string]bool{
+		"CR_Memory": true, "CR_CPU_MEMORY": true, "cr_core_memory": true, "CR_Socket_Memory,CR_LLN": true,
+		"CR_CPU": false, "CR_CORE": false, "NONE": false, "CR_CPU,OTHER_CONS_RES": false, "": false, "MEMORY": false,
+	} {
+		if got := memorySelected(value); got != want {
+			t.Errorf("memorySelected(%q) is %v", value, got)
+		}
+	}
+}
+
+// TestNodesTruncated checks that a partition's nodes whose read is longer
+// than the most a command's output is read of are none that can be told,
+// not an error: what a job may ask is left to Slurm.
+func TestNodesTruncated(t *testing.T) {
+	t.Parallel()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "scontrol"), []byte("#!/bin/sh\nhead -c 17000000 /dev/zero\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := &Scheduler{Environ: []string{"PATH=" + bin + ":/usr/bin:/bin"}}
+	if got, err := s.Nodes(t.Context(), batch.Partition{Name: "debug", Nodes: "n[1-30000]"}); err != nil || got != nil {
+		t.Errorf("Nodes of a read that is truncated: %+v, %v", got, err)
 	}
 }

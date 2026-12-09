@@ -94,7 +94,8 @@ func (s *Scheduler) Estimate(ctx context.Context, job *batch.Job) (time.Time, er
 // where associations are enforced (23.11.4-accounting/32, 33), a QoS
 // that isn't there, where QoS is (23.11.4-accounting/41), a time limit,
 // or more nodes, than the partition allows, where EnforcePartLimits=ALL
-// (40, 43), and a partition there isn't (18r, 15a).
+// (40, 43), more nodes than its MaxNodes, where EnforcePartLimits is ANY
+// or ALL (70, 73), and a partition there isn't (18r, 15a).
 //
 // Requested node configuration is not available isn't one: --test-only
 // says it of a job whose nodes are drained, down or reserved, which real
@@ -106,6 +107,7 @@ var permanent = []string{
 	"Invalid qos specification",
 	"Requested time limit is invalid (missing or exceeds some limit)",
 	"More processors requested than permitted",
+	"Node count specification invalid",
 	"Invalid partition name specified",
 }
 

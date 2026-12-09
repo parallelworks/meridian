@@ -46,10 +46,10 @@ func TestLiveInfo(t *testing.T) {
 func TestLivePartition(t *testing.T) {
 	slurmtest.Required(t)
 	s := &Scheduler{}
-	debug := batch.Partition{Name: "debug", State: "UP", Up: true, MaxSeconds: 30 * 60}
+	debug := batch.Partition{Name: "debug", State: "UP", Up: true, MaxSeconds: 30 * 60, Nodes: slurmtest.Node}
 	for name, want := range map[string]batch.Partition{
 		"debug": debug, "": debug,
-		"short": {Name: "short", State: "UP", Up: true, MaxSeconds: 60},
+		"short": {Name: "short", State: "UP", Up: true, MaxSeconds: 60, Nodes: slurmtest.Node},
 	} {
 		if p, found, err := s.Partition(t.Context(), name); err != nil || !found || p != want {
 			t.Errorf("Partition(%q) is %+v, %v, %v, want %+v", name, p, found, err, want)
@@ -280,11 +280,20 @@ func TestLiveEstimate(t *testing.T) {
 	if left := slurmtest.Jobs(t); left != "" {
 		t.Errorf("Estimate submitted %s", left)
 	}
-	nodes, err := s.Nodes(t.Context(), "debug")
+	debug, found, err := s.Partition(t.Context(), "debug")
+	if err != nil || !found || debug.Nodes != slurmtest.Node {
+		t.Fatalf("Partition(debug): %+v, %v, %v", debug, found, err)
+	}
+	nodes, err := s.Nodes(t.Context(), debug)
 	if err != nil || len(nodes) != 1 || nodes[0].CPUs != 2 || !nodes[0].KnownMemory || nodes[0].Memory <= 0 || !nodes[0].KnownGPUs || len(nodes[0].GPUs) != 0 {
 		t.Errorf("Nodes(debug): %+v, %v", nodes, err)
 	}
-	if nodes, err := s.Nodes(t.Context(), "nosuch"); err != nil || len(nodes) != 0 {
+	// A node the cluster doesn't have, which scontrol shows nothing of.
+	if nodes, err := s.Nodes(t.Context(), batch.Partition{Name: "nosuch", Nodes: "nosuch"}); err != nil || len(nodes) != 0 {
 		t.Errorf("Nodes(nosuch): %+v, %v", nodes, err)
+	}
+	info, err := s.Info(t.Context())
+	if err != nil || !info.MemoryConsumable {
+		t.Errorf("the cluster, of CR_CPU_Memory, gives jobs memory: %+v, %v", info, err)
 	}
 }
