@@ -71,11 +71,21 @@ munge -n | unmunge > /dev/null || fail "munge doesn't work"
   fail "/sys/fs/cgroup isn't writable: run the container with --privileged --cgroupns=private"
 grep -qw memory /sys/fs/cgroup/cgroup.controllers || fail "the container's cgroup has no memory controller"
 mkdir -p /sys/fs/cgroup/init /sys/fs/cgroup/slurmd /sys/fs/cgroup/system.slice || fail "can't make cgroups"
-for _ in 1 2 3; do
+# A process docker exec starts joins the root of the namespace, which
+# then can't give its children controllers (EBUSY), and make test-slurm
+# asks whether the cluster is ready with docker exec as it starts. So the
+# processes are moved, and the controllers enabled, again until the
+# memory controller is, for at most ten seconds.
+for _ in $(seq 50); do
   while read -r p; do echo "$p" > /sys/fs/cgroup/init/cgroup.procs 2> /dev/null; done < /sys/fs/cgroup/cgroup.procs
+  for c in $(cat /sys/fs/cgroup/cgroup.controllers); do
+    grep -qw "$c" /sys/fs/cgroup/cgroup.subtree_control || echo "+$c" > /sys/fs/cgroup/cgroup.subtree_control 2> /dev/null
+  done
+  grep -qw memory /sys/fs/cgroup/cgroup.subtree_control && break
+  sleep 0.2
 done
 for c in $(cat /sys/fs/cgroup/cgroup.controllers); do
-  echo "+$c" > /sys/fs/cgroup/cgroup.subtree_control || log "can't enable the $c controller"
+  grep -qw "$c" /sys/fs/cgroup/cgroup.subtree_control || log "can't enable the $c controller"
 done
 grep -qw memory /sys/fs/cgroup/cgroup.subtree_control || fail "can't enable the memory controller for Slurm's cgroups"
 # Jobs' cgroups are made under system.slice, whose children get the
