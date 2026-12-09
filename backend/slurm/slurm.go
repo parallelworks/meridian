@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -76,7 +77,7 @@ func (s *Scheduler) Config() string {
 
 // The commands the backend runs: sacct only where the cluster keeps
 // accounting.
-var commands = []string{"sbatch", "squeue", "scancel", "scontrol"}
+var commands = []string{"sbatch", "squeue", "scancel", "scontrol", "sinfo"}
 
 // command returns the absolute path of the command name, without symbolic
 // links, as the PATH of s's environment finds it, once it has checked that
@@ -180,9 +181,16 @@ var errTruncated = fmt.Errorf("slurm: a command wrote more than %d bytes", maxOu
 // stdin as its standard input, and returns what it wrote on its standard
 // output: an *exitError for a status other than 0.
 func (s *Scheduler) run(ctx context.Context, name string, args []string, environ []string, stdin []byte) (string, error) {
+	out, _, err := s.runBoth(ctx, name, args, environ, stdin)
+	return out, err
+}
+
+// runBoth is run, but returns what the command wrote on its standard
+// error too, where it exited 0.
+func (s *Scheduler) runBoth(ctx context.Context, name string, args []string, environ []string, stdin []byte) (string, string, error) {
 	path, err := s.command(name)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	timeout := s.Timeout
 	if timeout == 0 {
@@ -203,13 +211,13 @@ func (s *Scheduler) run(ctx context.Context, name string, args []string, environ
 	err = cmd.Run()
 	switch ee, ok := errors.AsType[*exec.ExitError](err); {
 	case stdout.over || stderr.over:
-		return "", fmt.Errorf("%w: %s", errTruncated, name)
+		return "", "", fmt.Errorf("%w: %s", errTruncated, name)
 	case ok && ctx.Err() == nil:
-		return stdout.String(), &exitError{command: name, code: ee.ExitCode(), stderr: stderr.String()}
+		return stdout.String(), "", &exitError{command: name, code: ee.ExitCode(), stderr: stderr.String()}
 	case err != nil:
-		return "", fmt.Errorf("slurm: %s: %w", name, err)
+		return "", "", fmt.Errorf("slurm: %s: %w", name, err)
 	}
-	return stdout.String(), nil
+	return stdout.String(), stderr.String(), nil
 }
 
 // A limited keeps the first maxOutput bytes written to it, and says
@@ -404,9 +412,24 @@ func parsePartitions(out string) []partition {
 		if !ok1 || !ok2 {
 			p.err = fmt.Errorf("slurm: the partition %s has a MaxTime %q or a DefaultTime %q that can't be read", p.Name, fields["MaxTime"], fields["DefaultTime"])
 		}
+		p.MaxCPUsPerNode = limit(fields["MaxCPUsPerNode"], 1)
+		p.MaxMemPerNode = limit(fields["MaxMemPerNode"], 1<<20)
+		p.MaxMemPerCPU = limit(fields["MaxMemPerCPU"], 1<<20)
 		ps = append(ps, p)
 	}
 	return ps
+}
+
+// limit reads a partition's limit, as scontrol shows MaxCPUsPerNode, a
+// count, and MaxMemPerNode and MaxMemPerCPU, in megabytes, in units of
+// unit; or 0 for UNLIMITED, for none, or for one it can't read, as a
+// limit that the scheduler's estimate holds a job to all the same.
+func limit(s string, unit int64) int64 {
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n <= 0 || n > math.MaxInt64/unit {
+		return 0
+	}
+	return n * unit
 }
 
 // duration reads a time as Slurm shows it, [days-]hours:minutes:seconds,
@@ -437,6 +460,75 @@ func duration(s string) (int64, bool) {
 		total = total*60 + n
 	}
 	return days*86400 + total, true
+}
+
+// Nodes asks sinfo what each node of the partition named has, a line of
+// its own each (--Node): its CPUs, its memory, in megabytes, and its gres
+// (testdata's 20a). sinfo refuses --all with --partition, and lists a
+// hidden partition's nodes, and a down one's, where it is named; and
+// nothing of a partition there isn't (20b–20e).
+func (s *Scheduler) Nodes(ctx context.Context, partition string) ([]batch.Node, error) {
+	if !namePattern.MatchString(partition) {
+		return nil, fmt.Errorf("slurm: %q isn't a partition's name", partition)
+	}
+	out, err := s.query(ctx, "sinfo", []string{"--noheader", "--Node", "--partition=" + partition, "--format=%N|%c|%m|%G"})
+	if err != nil {
+		return nil, err
+	}
+	return parseNodes(out), nil
+}
+
+// parseNodes reads sinfo --Node --format='%N|%c|%m|%G': a node's name, its
+// CPUs, its memory, in megabytes, and its gres, as gpu:tesla:2 or
+// gpu:2(S:0-1), each separated by a comma, or (null) for none. A count
+// that can't be read is unknown, as are a node's GPUs where one of its
+// gpu gres can't be read.
+func parseNodes(out string) []batch.Node {
+	var nodes []batch.Node
+	for line := range strings.Lines(out) {
+		f := strings.Split(strings.TrimSpace(line), "|")
+		if len(f) != 4 {
+			continue
+		}
+		var n batch.Node
+		cpus, err1 := strconv.ParseInt(f[1], 10, 64)
+		mem, err2 := strconv.ParseInt(f[2], 10, 64)
+		n.CPUs, n.KnownCPUs = cpus, err1 == nil && cpus > 0
+		n.Memory, n.KnownMemory = mem<<20, err2 == nil && mem > 0 && mem < 1<<43
+		n.GPUs, n.KnownGPUs = gpus(f[3])
+		nodes = append(nodes, n)
+	}
+	return nodes
+}
+
+// gpus reads a node's gres, as sinfo's %G shows it, and returns its GPUs
+// by type, "" for those without one, and whether it could read them all.
+func gpus(gres string) (map[string]int64, bool) {
+	out := map[string]int64{}
+	if gres == "(null)" || gres == "" {
+		return out, true
+	}
+	for g := range strings.SplitSeq(gres, ",") {
+		g, _, _ = strings.Cut(g, "(")
+		parts := strings.Split(g, ":")
+		if parts[0] != "gpu" {
+			continue
+		}
+		typ := ""
+		switch len(parts) {
+		case 2:
+		case 3:
+			typ = parts[1]
+		default:
+			return nil, false
+		}
+		n, err := strconv.ParseInt(parts[len(parts)-1], 10, 64)
+		if err != nil || n < 0 {
+			return nil, false
+		}
+		out[typ] += n
+	}
+	return out, true
 }
 
 // Allocation says which job the process runs in, SLURM_JOB_ID, and when

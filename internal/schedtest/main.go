@@ -48,7 +48,7 @@ func command(ctx context.Context, state, name string, args []string, stdin io.Re
 	var delay float64
 	var fail *Failure
 	err := update(ctx, state, func(s *State) error {
-		s.Calls = append(s.Calls, Call{Command: name, Args: args})
+		s.Calls = append(s.Calls, Call{Command: name, Args: args, TimeFormat: os.Getenv("SLURM_TIME_FORMAT")})
 		delay = s.Delay[name]
 		if fs := s.Fail[name]; len(fs) > 0 {
 			fail = &fs[0]
@@ -89,6 +89,8 @@ func command(ctx context.Context, state, name string, args []string, stdin io.Re
 			code, err = s.scancel(args)
 		case "scontrol":
 			code, err = s.scontrol(args, &out, &errOut)
+		case "sinfo":
+			code, err = s.sinfo(args, &out, &errOut)
 		}
 		return err
 	})
@@ -127,10 +129,11 @@ func (r *argReader) next(values ...string) (name, value string, ok bool) {
 }
 
 // sbatch submits a job, as sbatch --parsable does, and starts it unless
-// the cluster holds it.
+// the cluster holds it; or, with --test-only, says when it would start
+// it, as TestOnly says, without submitting it.
 func (s *State) sbatch(state string, args []string, script []byte, out, errOut io.Writer) (int, error) {
 	j := &Job{UID: os.Getuid(), Argv: args, Script: string(script), Env: os.Environ(), Submit: time.Now()}
-	hold, parsable := false, false
+	hold, parsable, testOnly := false, false, false
 	ntasks := 0
 	for _, a := range args {
 		name, value, _ := strings.Cut(a, "=")
@@ -140,6 +143,8 @@ func (s *State) sbatch(state string, args []string, script []byte, out, errOut i
 			return 0, nil
 		case "--parsable":
 			parsable = true
+		case "--test-only":
+			testOnly = true
 		case "--hold":
 			hold = true
 		case "--export":
@@ -208,6 +213,20 @@ func (s *State) sbatch(state string, args []string, script []byte, out, errOut i
 	}
 	j.Partition = p.Name
 	j.ID, s.NextID = s.NextID, s.NextID+1
+	if testOnly {
+		// A job's ID that no job has then, on standard error, and the
+		// time in SLURM_TIME_FORMAT's %s, or else the default (18a, 18b).
+		if s.TestOnly.Stderr != "" {
+			fmt.Fprint(errOut, s.TestOnly.Stderr)
+			return s.TestOnly.Exit, nil
+		}
+		start := s.TestOnly.Start
+		if start.IsZero() {
+			start = time.Now()
+		}
+		fmt.Fprintf(errOut, "sbatch: Job %d to start at %s using 1 processors on nodes n1 in partition %s\n", j.ID, timeFormat(start), p.Name)
+		return 0, nil
+	}
 	if j.Name == "" {
 		j.Name = "sbatch"
 	}
@@ -573,11 +592,15 @@ func (s *State) scontrol(args []string, out, errOut io.Writer) (int, error) {
 			}
 			listed = true
 			yes := map[bool]string{true: "YES", false: "NO"}
+			mem := "MaxMemPerNode=" + cmpOr(p.MaxMemPerNode, "UNLIMITED")
+			if p.MaxMemPerCPU != "" {
+				mem = "MaxMemPerCPU=" + p.MaxMemPerCPU
+			}
 			fmt.Fprintf(out, "PartitionName=%s AllowGroups=ALL AllowAccounts=ALL AllowQos=ALL AllocNodes=ALL Default=%s QoS=N/A DefaultTime=%s "+
-				"DisableRootJobs=NO ExclusiveUser=NO GraceTime=0 Hidden=%s MaxNodes=UNLIMITED MaxTime=%s MinNodes=0 LLN=NO MaxCPUsPerNode=UNLIMITED "+
+				"DisableRootJobs=NO ExclusiveUser=NO GraceTime=0 Hidden=%s MaxNodes=UNLIMITED MaxTime=%s MinNodes=0 LLN=NO MaxCPUsPerNode=%s "+
 				"Nodes=n1 PriorityJobFactor=1 PriorityTier=1 RootOnly=NO ReqResv=NO OverSubscribe=NO OverTimeLimit=NONE PreemptMode=OFF State=%s "+
-				"TotalCPUs=2 TotalNodes=1 SelectTypeParameters=NONE JobDefaults=(null) DefMemPerNode=UNLIMITED MaxMemPerNode=UNLIMITED\n",
-				p.Name, yes[p.Default], p.DefaultTime, yes[p.Hidden], p.MaxTime, p.State)
+				"TotalCPUs=2 TotalNodes=1 SelectTypeParameters=NONE JobDefaults=(null) DefMemPerNode=UNLIMITED %s\n",
+				p.Name, yes[p.Default], p.DefaultTime, yes[p.Hidden], p.MaxTime, cmpOr(p.MaxCPUsPerNode, "UNLIMITED"), p.State, mem)
 		}
 		if !listed && len(words) == 3 {
 			fmt.Fprintf(errOut, "Partition %s not found\n", words[2])
@@ -586,6 +609,48 @@ func (s *State) scontrol(args []string, out, errOut io.Writer) (int, error) {
 		return 0, nil
 	}
 	return 0, errUsage{strings.Join(args, " ")}
+}
+
+// sinfo lists a partition's nodes, as sinfo --noheader --Node
+// --partition --format='%N|%c|%m|%G' does: a hidden one's, and a down
+// one's, too, and nothing of a partition there isn't; and refuses --all
+// with --partition (testdata's 20a–20e).
+func (s *State) sinfo(args []string, out, errOut io.Writer) (int, error) {
+	var partition, format string
+	all := false
+	for _, a := range args {
+		name, value, _ := strings.Cut(a, "=")
+		switch name {
+		case "--noheader", "--Node":
+		case "--all":
+			all = true
+		case "--partition":
+			partition = value
+		case "--format":
+			format = value
+		default:
+			return 0, errUsage{a}
+		}
+	}
+	switch {
+	case all && partition != "":
+		fmt.Fprintln(errOut, "sinfo: error: Conflicting options, -a and -p, specified. Please choose one or the other.")
+		return 1, nil
+	case partition == "" || format != "%N|%c|%m|%G":
+		return 0, errUsage{strings.Join(args, " ")}
+	}
+	p := s.partition(partition)
+	if p == nil {
+		return 0, nil
+	}
+	nodes := p.Nodes
+	if len(nodes) == 0 {
+		nodes = []Node{{Name: "n1", CPUs: "2", Memory: "4000"}}
+	}
+	for _, n := range nodes {
+		fmt.Fprintf(out, "%s|%s|%s|%s\n", n.Name, n.CPUs, n.Memory, cmpOr(n.Gres, "(null)"))
+	}
+	return 0, nil
 }
 
 // stepd runs the job id, as slurmstepd does: its script, by sh, with what

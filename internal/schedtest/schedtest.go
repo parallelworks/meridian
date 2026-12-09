@@ -1,12 +1,12 @@
 // Package schedtest is a fake Slurm cluster for tests: the test binary,
 // run again under the names of Slurm's commands (sbatch, squeue, sacct,
-// scancel and scontrol) through symbolic links in a directory a
+// scancel, scontrol and sinfo) through symbolic links in a directory a
 // test puts first on the PATH it gives them, acts on a cluster kept in a
 // JSON file, under a lock. Its sbatch really runs a job's script, detached,
 // as Slurm's slurmstepd would, with SLURM_JOB_ID and the rest set; and a
 // test scripts the rest: a job's state and pending reason, MinJobAge,
-// whether the cluster keeps accounting, and commands that are slow or
-// fail.
+// whether the cluster keeps accounting, its partitions' nodes, what
+// sbatch --test-only says, and commands that are slow or fail.
 //
 // What the commands print, and their exit statuses, are those of the
 // releases in backend/slurm/testdata, captured from real clusters.
@@ -38,7 +38,7 @@ const EnvState = "SCHEDTEST_STATE"
 const envStepd = "SCHEDTEST_STEPD"
 
 // Commands are the commands the fake has.
-var Commands = []string{"sbatch", "squeue", "sacct", "scancel", "scontrol"}
+var Commands = []string{"sbatch", "squeue", "sacct", "scancel", "scontrol", "sinfo"}
 
 // A State is a cluster.
 type State struct {
@@ -79,6 +79,17 @@ type State struct {
 	// SrunPortRange the ports srun listens at, or 0-0 for any.
 	Controller    string `json:"controller,omitzero"`
 	SrunPortRange string `json:"srunPortRange,omitzero"`
+	// TestOnly is what sbatch --test-only says of a job.
+	TestOnly TestOnly `json:"testOnly,omitzero"`
+}
+
+// TestOnly is what sbatch --test-only says of a job: that it would start
+// at Start, or now for zero; or, where Stderr isn't "", Stderr, as a
+// refusal, with the exit status Exit.
+type TestOnly struct {
+	Start  time.Time `json:"start,omitzero"`
+	Stderr string    `json:"stderr,omitzero"`
+	Exit   int       `json:"exit,omitzero"`
 }
 
 // A Partition is a partition. MaxTime and DefaultTime are as scontrol
@@ -90,6 +101,24 @@ type Partition struct {
 	Hidden      bool   `json:"hidden,omitzero"`
 	MaxTime     string `json:"maxTime"`
 	DefaultTime string `json:"defaultTime"`
+	// MaxCPUsPerNode and MaxMemPerNode are as scontrol shows them, or
+	// UNLIMITED for "", and MaxMemPerCPU is shown in MaxMemPerNode's place
+	// where it isn't "" (testdata's 20g).
+	MaxCPUsPerNode string `json:"maxCPUsPerNode,omitzero"`
+	MaxMemPerNode  string `json:"maxMemPerNode,omitzero"`
+	MaxMemPerCPU   string `json:"maxMemPerCPU,omitzero"`
+	// Nodes are its nodes, or, for none, one: n1, of 2 CPUs and 4000
+	// megabytes, without gres.
+	Nodes []Node `json:"nodes,omitempty"`
+}
+
+// A Node is a node of a partition's, as sinfo shows it: its CPUs, its
+// memory, in megabytes, and its gres, as gpu:tesla:2, or (null) for "".
+type Node struct {
+	Name   string `json:"name"`
+	CPUs   string `json:"cpus"`
+	Memory string `json:"memory"`
+	Gres   string `json:"gres,omitzero"`
 }
 
 // A Job is a job of the cluster's.
@@ -126,10 +155,12 @@ type Job struct {
 	PGID int `json:"pgid,omitzero"`
 }
 
-// A Call is a command run, and its arguments.
+// A Call is a command run, its arguments, and the SLURM_TIME_FORMAT it
+// ran with.
 type Call struct {
-	Command string   `json:"command"`
-	Args    []string `json:"args"`
+	Command    string   `json:"command"`
+	Args       []string `json:"args"`
+	TimeFormat string   `json:"timeFormat,omitzero"`
 }
 
 // A Failure is what a command that fails prints on its standard error,
@@ -277,6 +308,19 @@ func (c *Cluster) SetJob(t testing.TB, id int, f func(*Job)) {
 		}
 		f(j)
 	})
+}
+
+// TimeFormats returns the SLURM_TIME_FORMAT of each call of the command
+// name.
+func (c *Cluster) TimeFormats(t testing.TB, name string) []string {
+	t.Helper()
+	var out []string
+	for _, call := range c.State(t).Calls {
+		if call.Command == name {
+			out = append(out, call.TimeFormat)
+		}
+	}
+	return out
 }
 
 // Calls returns the arguments of each call of the command name.

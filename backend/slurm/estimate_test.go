@@ -1,0 +1,245 @@
+//go:build unix
+
+package slurm
+
+import (
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/meridian/backend"
+	"github.com/parallelworks/meridian/backend/batch"
+	"github.com/parallelworks/meridian/internal/kindtest"
+	"github.com/parallelworks/meridian/internal/schedtest"
+	"github.com/parallelworks/meridian/problems"
+)
+
+// TestFixtureEstimates checks sbatch --test-only's estimate, as each
+// release prints it: in Unix seconds, with SLURM_TIME_FORMAT=%s (18a, 18c,
+// 18q, 18w), or else in its default form, in the local time (18b, 18f); on
+// a busy node, when the job that holds it ends, as squeue says (18e, 18g);
+// and that --quiet keeps it from being printed (18u), and --verbose
+// doesn't (18v).
+func TestFixtureEstimates(t *testing.T) {
+	t.Parallel()
+	for _, release := range releases {
+		for _, name := range []string{"18a-test-only-idle", "18c-test-only-resources", "18q-test-only-partition-hidden", "18w-test-only-begin", "18v-test-only-verbose"} {
+			_, stderr, code := captured(t, release, name)
+			got, err := parseEstimate(stderr)
+			if err != nil || code != 0 || got.Unix() < 1_700_000_000 {
+				t.Errorf("%s %s: %v, %v, exit %d", release, name, got, err, code)
+			}
+		}
+		for _, name := range []string{"18b-test-only-idle-default-format", "18f-test-only-busy-default-format"} {
+			_, stderr, _ := captured(t, release, name)
+			got, err := parseEstimate(stderr)
+			if err != nil || got.Location() != time.Local || !strings.Contains(stderr, " to start at "+got.Format("2006-01-02T15:04:05")+" using ") {
+				t.Errorf("%s %s: %v, %v", release, name, got, err)
+			}
+		}
+		_, stderr, _ := captured(t, release, "18e-test-only-busy")
+		busy, err := parseEstimate(stderr)
+		out, _, _ := captured(t, release, "18g-squeue-busy-start-end")
+		_, end, _ := strings.Cut(strings.TrimSpace(out), "|")
+		if want, ok := epoch(end); err != nil || !ok || !busy.Equal(want) {
+			t.Errorf("%s: the estimate on a busy node is %v, %v, and its job ends at %v", release, busy, err, want)
+		}
+		if _, stderr, code := captured(t, release, "18u-test-only-quiet"); code != 0 || stderr != "" {
+			t.Errorf("%s: --quiet's --test-only: %d, %q", release, code, stderr)
+		}
+	}
+	for _, stderr := range []string{"", "sbatch: Job 2 to start at Tomorrow using 1 processors\n", "sbatch: error: something\n"} {
+		if got, err := parseEstimate(stderr); err == nil || problems.IsProblem(err) {
+			t.Errorf("%q: %v, %v", stderr, got, err)
+		}
+	}
+}
+
+// TestFixtureTestOnlyRefusals checks sbatch --test-only's refusals, in
+// every release, which are rejections with what the controller said, and
+// those of getopt_long's, of an option a release doesn't have; and that a
+// busy controller's is an error to try again.
+func TestFixtureTestOnlyRefusals(t *testing.T) {
+	t.Parallel()
+	said := map[string]string{
+		"18h-test-only-constraint":          "Invalid feature specification",
+		"18m-test-only-mem-too-big":         "Requested node configuration is not available",
+		"18n-test-only-cpus-too-many":       "Requested node configuration is not available",
+		"18o-test-only-gpus-too-many":       "Requested node configuration is not available",
+		"18r-test-only-partition-nosuch":    "Invalid partition name specified (invalid partition specified: nosuch)",
+		"18s-test-only-time-bogus":          "Invalid --time specification",
+		"17c-sbatch-unknown-option":         "unrecognized option '--nosuch=1'",
+		"17d-sbatch-ambiguous-option":       "option '--me=1' is ambiguous; possibilities: '--mem' '--mem-bind' '--mem-per-cpu' '--mem-per-gpu'",
+		"17e-sbatch-argument-not-allowed":   "option '--hold' doesn't allow an argument",
+		"18k-test-only-account-nosuch":      "Invalid account or account/partition combination specified",
+		"18l-test-only-account-other":       "Invalid account or account/partition combination specified",
+		"18j-test-only-qos-nosuch":          "",
+		"18i-test-only-over-partition-time": "",
+	}
+	seen := 0
+	for _, release := range releases {
+		for name, want := range said {
+			if _, err := os.Stat(filepath.Join("testdata", release, name+".exit")); err != nil {
+				continue
+			}
+			_, stderr, code := captured(t, release, name)
+			if code == 0 {
+				// Without accounting, or with only associations enforced,
+				// an account or a QoS that isn't there gets an estimate.
+				if want != "" && (accounting(release) || !strings.Contains(name, "account")) {
+					t.Errorf("%s %s exited 0", release, name)
+				}
+				continue
+			}
+			seen++
+			err := classify(&exitError{command: "sbatch", code: code, stderr: stderr}, false)
+			if r, ok := errors.AsType[*batch.Rejected](err); !ok || r.Said != want {
+				t.Errorf("%s %s: %v, want a rejection saying %q", release, name, err, want)
+			}
+		}
+	}
+	if seen != 4*9+2 {
+		t.Errorf("%d refusals were captured", seen)
+	}
+	for _, stderr := range []string{
+		"allocation failure: Socket timed out on send/recv operation\n",
+		"allocation failure: Unable to contact slurm controller (connect failure)\n",
+	} {
+		err := classify(&exitError{command: "sbatch", code: 1, stderr: stderr}, false)
+		if _, ok := errors.AsType[*batch.Rejected](err); ok || err == nil {
+			t.Errorf("%q: %v, want an error to try again", stderr, err)
+		}
+	}
+	err := classify(&exitError{command: "sbatch", code: 1, stderr: "allocation failure: " + authFailed + "\n"}, true)
+	kindtest.Want(t, err, problems.SchedulerTokenRequired)
+}
+
+// TestEstimate checks that Estimate runs sbatch --test-only with the
+// options Submit would give the job, its script on standard input, in the
+// environment Submit would, but with SLURM_TIME_FORMAT=%s, and reads when
+// the job would start; that a refusal is a *batch.Rejected; and that an
+// environment that would send it to another cluster is refused.
+func TestEstimate(t *testing.T) {
+	t.Parallel()
+	start := time.Unix(1_900_000_000, 0)
+	s, c := newScheduler(t, func(st *schedtest.State) { st.TestOnly.Start = start })
+	dir := t.TempDir()
+	job := &batch.Job{
+		Name: "meridian-estimate", Dir: dir, Script: []byte("#!/bin/sh\n"), Cluster: "fixture",
+		Environ:         c.Env([]string{"SLURM_JWT=the-token", "SLURM_TIME_FORMAT=relative"}),
+		WalltimeSeconds: 600, Resources: backend.Resources{Memory: 1 << 30},
+		Settings: &batch.Settings{Partition: "debug", Directives: []batch.Directive{{Text: "-C a100", Args: []string{"--constraint=a100"}}}},
+	}
+	got, err := s.Estimate(t.Context(), job)
+	if err != nil || !got.Equal(start) {
+		t.Fatalf("Estimate: %v, %v", got, err)
+	}
+	want := append([]string{"--test-only"}, submitArgs(job)...)
+	if calls := c.Calls(t, "sbatch"); len(calls) != 1 || !slices.Equal(calls[0], want) || len(c.State(t).Jobs) != 0 {
+		t.Errorf("sbatch was called with %q, want %q", calls, want)
+	}
+	if got := c.TimeFormats(t, "sbatch"); !slices.Equal(got, []string{"%s"}) {
+		t.Errorf("sbatch ran with SLURM_TIME_FORMAT %q", got)
+	}
+	refused, err := os.ReadFile("testdata/23.11.4-accounting/18k-test-only-account-nosuch.stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Update(t, func(st *schedtest.State) { st.TestOnly = schedtest.TestOnly{Stderr: string(refused), Exit: 1} })
+	_, err = s.Estimate(t.Context(), job)
+	if r, ok := errors.AsType[*batch.Rejected](err); !ok || r.Said != "Invalid account or account/partition combination specified" {
+		t.Errorf("a refusal: %v", err)
+	}
+	job.Environ = append(c.Env(nil), "SBATCH_CLUSTERS=other")
+	_, err = s.Estimate(t.Context(), job)
+	kindtest.Want(t, err, problems.SchedulerClusterVariable)
+}
+
+// TestFixtureNodes checks what Nodes reads of sinfo --Node, of a
+// partition, a hidden one, a down one, and one there isn't (20a–20e); and
+// a partition's caps, as scontrol shows them (20g).
+func TestFixtureNodes(t *testing.T) {
+	t.Parallel()
+	n1 := batch.Node{CPUs: 2, Memory: 1000 << 20, GPUs: map[string]int64{"tesla": 2}, KnownCPUs: true, KnownMemory: true, KnownGPUs: true}
+	for _, release := range releases {
+		for _, name := range []string{"20a-sinfo-nodes", "20b-sinfo-nodes-hidden", "20d-sinfo-nodes-down"} {
+			out, _, code := captured(t, release, name)
+			if got := parseNodes(out); code != 0 || len(got) != 1 || !nodeEqual(got[0], n1) {
+				t.Errorf("%s %s: %+v", release, name, got)
+			}
+		}
+		if out, _, code := captured(t, release, "20e-sinfo-nodes-nosuch"); code != 0 || len(parseNodes(out)) != 0 {
+			t.Errorf("%s: a partition there isn't: %d, %q", release, code, out)
+		}
+		if _, stderr, code := captured(t, release, "20c-sinfo-nodes-all"); code == 0 || !strings.Contains(stderr, "Conflicting options") {
+			t.Errorf("%s: --all with --partition: %d, %q", release, code, stderr)
+		}
+		out, _, _ := captured(t, release, "20g-scontrol-show-partition-caps")
+		caps := map[string][3]int64{}
+		for _, p := range parsePartitions(out) {
+			caps[p.Name] = [3]int64{p.MaxCPUsPerNode, p.MaxMemPerNode, p.MaxMemPerCPU}
+		}
+		want := map[string][3]int64{"debug": {}, "down": {}, "hidden": {}, "capped": {1, 500 << 20, 0}, "percpu": {0, 0, 300 << 20}}
+		if !maps.Equal(caps, want) {
+			t.Errorf("%s: the partitions' caps are %v, want %v", release, caps, want)
+		}
+	}
+}
+
+// nodeEqual reports whether a and b are the same.
+func nodeEqual(a, b batch.Node) bool {
+	return a.CPUs == b.CPUs && a.Memory == b.Memory && maps.Equal(a.GPUs, b.GPUs) &&
+		a.KnownCPUs == b.KnownCPUs && a.KnownMemory == b.KnownMemory && a.KnownGPUs == b.KnownGPUs
+}
+
+// TestParseNodes checks what parseNodes reads of each node's line: gres
+// of a type, or none, of the sockets they are on, several, and others than
+// GPUs; and a count it can't read, which is unknown.
+func TestParseNodes(t *testing.T) {
+	t.Parallel()
+	for line, want := range map[string]batch.Node{
+		"n1|64|256000|(null)":                          {CPUs: 64, Memory: 256000 << 20, GPUs: map[string]int64{}, KnownCPUs: true, KnownMemory: true, KnownGPUs: true},
+		"n2|8|1000|gpu:2(S:0-1)":                       {CPUs: 8, Memory: 1000 << 20, GPUs: map[string]int64{"": 2}, KnownCPUs: true, KnownMemory: true, KnownGPUs: true},
+		"n3|8|1000|gpu:a100:4(S:0),gpu:v100:2,shard:8": {CPUs: 8, Memory: 1000 << 20, GPUs: map[string]int64{"a100": 4, "v100": 2}, KnownCPUs: true, KnownMemory: true, KnownGPUs: true},
+		"n4|8+|N/A|gpu:a100:1K":                        {},
+		"n5|2|1000|gpu:a:b:2":                          {CPUs: 2, Memory: 1000 << 20, KnownCPUs: true, KnownMemory: true},
+	} {
+		got := parseNodes(line + "\n")
+		if len(got) != 1 || !nodeEqual(got[0], want) {
+			t.Errorf("%q: %+v, want %+v", line, got, want)
+		}
+	}
+	if got := parseNodes("n1|2|1000\n\nx\n"); len(got) != 0 {
+		t.Errorf("lines of other fields: %+v", got)
+	}
+}
+
+// TestNodes checks sinfo's arguments, and that a partition's name that
+// isn't one isn't given to it.
+func TestNodes(t *testing.T) {
+	t.Parallel()
+	s, c := newScheduler(t, func(st *schedtest.State) {
+		st.Partitions[0].Nodes = []schedtest.Node{{Name: "n1", CPUs: "4", Memory: "8000", Gres: "gpu:a100:2"}, {Name: "n2", CPUs: "2", Memory: "4000"}}
+	})
+	got, err := s.Nodes(t.Context(), "debug")
+	if err != nil || len(got) != 2 || got[0].CPUs != 4 || got[0].GPUs["a100"] != 2 || got[1].Memory != 4000<<20 {
+		t.Errorf("Nodes: %+v, %v", got, err)
+	}
+	if calls := c.Calls(t, "sinfo"); len(calls) != 1 || !slices.Equal(calls[0], []string{"--noheader", "--Node", "--partition=debug", "--format=%N|%c|%m|%G"}) {
+		t.Errorf("sinfo was called with %q", calls)
+	}
+	// A list, which sbatch would read as several, never reaches it.
+	for _, name := range []string{"", "a,b", "a b"} {
+		if _, err := s.Nodes(t.Context(), name); err == nil {
+			t.Errorf("Nodes(%q)", name)
+		}
+	}
+	if n := len(c.Calls(t, "sinfo")); n != 1 {
+		t.Errorf("sinfo was called %d times", n)
+	}
+}

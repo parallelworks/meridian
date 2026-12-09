@@ -4118,7 +4118,9 @@ When a job is ready, the coordinator places it on one member of its group:
    member declares, isn't built.
 2. **Rank.** The rest are ranked by whether they can start the job now,
    then whether they have capacity for it, then whether it would queue, and
-   in the group's order within each.
+   in the group's order within each. A batch scheduler's member starts it
+   now, or would queue it, as its scheduler estimates when it would start
+   it ([The `slurm` and `pbs` backends](#the-slurm-and-pbs-backends)).
 3. **Record.** The attempt records the member chosen and why each other
    member wasn't. The member is recorded before its backend is asked, so a
    supervisor that ends before it records the placement finds it there; why
@@ -5585,10 +5587,26 @@ can't be used, whose settings can't, or whose partition isn't there, or
 takes no jobs (`scheduler_partition_unknown`,
 `scheduler_partition_down`), and a member for a job that calls a workflow
 (`scheduler_caller_refused`, [Workflows a step
-calls](#workflows-a-step-calls)). Any other member would queue the job,
-since Slurm decides when it starts, and offers what it declares. Slurm's
-own estimate of when a job would start (`sbatch --test-only`), and the
-partition's limits besides its time, aren't asked yet.
+calls](#workflows-a-step-calls)). A member offers a job, of each node, as
+a job's resources are each node's, what it declares, or else what its
+partition's largest node has, as `sinfo --Node` says, of CPUs, memory,
+and GPUs of its `gpu-type`, or of any where it names none, but for what
+the partition allows a job of a node (`MaxCPUsPerNode`,
+`MaxMemPerNode`, `MaxMemPerCPU`): a job that asks for more is
+`resources_exceed_member`. Of any other member, Slurm is asked when it
+would start the job, as `sbatch --test-only` estimates it, with the
+options and the script the job would be submitted with: a job it would
+start within ten seconds starts now, and any other would queue. A job
+Slurm refuses so, as of a constraint no node has, or, where accounting
+is enforced, of an account the user has no association with, leaves the
+member out (`scheduler_rejected`) before anything is submitted; a
+controller that is busy, or can't be reached, is a backend that can't
+answer, asked again. An estimate is kept for 30 seconds, by what decides
+it, the member's settings, its directives, the job's resources and its
+walltime, so that the coordinator's second look, as it places the job,
+asks nothing; and what a partition's nodes have, for a minute. The
+estimate is Slurm's at the time: a job it would start now can still
+queue behind one submitted meanwhile, and stays queued.
 
 **Its workers reach Meridian** on the login node, where the backend
 listens for them as a relay would ([Connections](#connections)): on its

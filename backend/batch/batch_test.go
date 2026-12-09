@@ -51,6 +51,18 @@ type fakeScheduler struct {
 	relay *Relay
 	// config is what Config says.
 	config string
+	// start is what Estimate says, an hour after newDriver's clock for
+	// zero, and
+	// estimateErr its error; estimated are the jobs it was asked of, and
+	// estimateHold, if not nil, holds each Estimate until it is closed.
+	start        time.Time
+	estimateErr  error
+	estimated    []*Job
+	estimateHold chan struct{}
+	// nodes are each partition's nodes, which Nodes says, and nodesAsked
+	// the partitions it was asked of.
+	nodes      map[string][]Node
+	nodesAsked []string
 }
 
 func newFake() *fakeScheduler {
@@ -74,12 +86,13 @@ func (f *fakeScheduler) Config() string {
 	return f.config
 }
 
-// Settings takes partition and host, as text, walltime, as seconds, and
-// network, a relay's, in CIDR notation.
+// Settings takes partition, host and gpu-type, as text, walltime, as
+// seconds, and network, a relay's, in CIDR notation.
 func (f *fakeScheduler) Settings(member string, raw jsontext.Value) (*Settings, error) {
 	var keys struct {
 		Partition string `json:"partition"`
 		Host      string `json:"host"`
+		GPUType   string `json:"gpu-type"`
 		Walltime  int64  `json:"walltime"`
 		Network   string `json:"network"`
 	}
@@ -88,7 +101,7 @@ func (f *fakeScheduler) Settings(member string, raw jsontext.Value) (*Settings, 
 			return nil, problems.MemberSettingInvalid.Problem(problems.Params{"member": member, "key": "?", "reason": "unknown"})
 		}
 	}
-	s := &Settings{Partition: keys.Partition, Host: keys.Host, WalltimeSeconds: keys.Walltime}
+	s := &Settings{Partition: keys.Partition, Host: keys.Host, GPUType: keys.GPUType, WalltimeSeconds: keys.Walltime}
 	if f.relay != nil {
 		s.Relay = *f.relay
 	}
@@ -123,6 +136,32 @@ func (f *fakeScheduler) Partition(_ context.Context, name string) (Partition, bo
 	}
 	p, ok := f.parts[name]
 	return p, ok, nil
+}
+
+func (f *fakeScheduler) Estimate(_ context.Context, job *Job) (time.Time, error) {
+	f.mu.Lock()
+	hold := f.estimateHold
+	f.estimated = append(f.estimated, job)
+	f.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.estimateErr != nil {
+		return time.Time{}, f.estimateErr
+	}
+	if f.start.IsZero() {
+		return time.Unix(1_800_000_000, 0).Add(time.Hour), nil
+	}
+	return f.start, nil
+}
+
+func (f *fakeScheduler) Nodes(_ context.Context, partition string) ([]Node, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nodesAsked = append(f.nodesAsked, partition)
+	return f.nodes[partition], nil
 }
 
 func (f *fakeScheduler) Submit(_ context.Context, job *Job) (string, error) {

@@ -2706,7 +2706,7 @@
     ]
   },
   "scheduler_rejected": {
-    "why": "The scheduler refused to take the job, and said why: as an account or a QoS the member can't use, a partition the account can't use, more nodes, memory or GPUs than any node has, or a time limit the partition doesn't allow. Submitting it again wouldn't change that. The job fails before its first step, and is placed again, on another member of its group if there is one.",
+    "why": "The scheduler refused to take the job, and said why: as an account or a QoS the member can't use, a partition the account can't use, more nodes, memory or GPUs than any node has, or a time limit the partition doesn't allow. Submitting it again wouldn't change that. The job fails before its first step, and is placed again, on another member of its group if there is one. Where it refuses the job as placement asks it when it would start it, with sbatch --test-only, the member is left out for the job before anything is submitted.",
     "fix": [
       "Change the member's settings, or the job's resources:, as what the scheduler said needs."
     ]
@@ -2771,7 +2771,7 @@
     ]
   },
   "scheduler_command_missing": {
-    "why": "Meridian submits, checks and cancels a member's jobs with the scheduler's own commands on the login node: sbatch, squeue, scancel and scontrol, and sacct where the cluster keeps accounting. It runs each by its absolute path, as the PATH it runs with finds it, and this one isn't there. A session that isn't a login shell, as one a service starts, may lack what a cluster's startup files, or its modules, add to the PATH.",
+    "why": "Meridian places, submits, checks and cancels a member's jobs with the scheduler's own commands on the login node: sbatch, squeue, scancel, scontrol and sinfo, and sacct where the cluster keeps accounting. It runs each by its absolute path, as the PATH it runs with finds it, and this one isn't there. A session that isn't a login shell, as one a service starts, may lack what a cluster's startup files, or its modules, add to the PATH.",
     "fix": [
       "Run Meridian where the PATH has the scheduler's commands: after the cluster's startup files have run, or after module load slurm."
     ]

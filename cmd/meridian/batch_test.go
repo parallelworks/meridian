@@ -847,6 +847,17 @@ func jobOutput(dir string) string {
 	return b.String()
 }
 
+// submitted returns the first job submitted to the cluster, or nil:
+// sbatch --test-only, as a member's Probe asks it, takes a job's ID, as
+// Slurm's does (backend/slurm/testdata's 18a–18d), and leaves no job.
+func submitted(t *testing.T, c *schedtest.Cluster) *schedtest.Job {
+	t.Helper()
+	if jobs := c.State(t).Jobs; len(jobs) > 0 {
+		return jobs[0]
+	}
+	return nil
+}
+
 // TestBatchEndToEnd checks that meridian run runs a job on a member of the
 // slurm backend, of a fake Slurm cluster on this machine, its login node:
 // the driver copies meridian into the cache in the home the cluster's
@@ -872,7 +883,10 @@ func TestBatchEndToEnd(t *testing.T) {
 `, quoted(t, release)))
 	cmd := startCommand(t, env, setUp, "run", workflow)
 	detail := func() string { return cmd.stdout.String() + cmd.stderr.String() + jobOutput(dir) }
-	waitUntil(t, "the step to start", func() bool { return strings.Contains(cmd.stdout.String(), "main step 0| hello from 2") }, detail)
+	waitUntil(t, "the step to start", func() bool {
+		j := submitted(t, cluster)
+		return j != nil && strings.Contains(cmd.stdout.String(), "main step 0| hello from "+strconv.Itoa(j.ID))
+	}, detail)
 	specs, _ := filepath.Glob(filepath.Join(dir, "*", "1", batch.SpecFile))
 	if len(specs) != 1 {
 		t.Fatalf("the submissions' specs are %v", specs)
@@ -910,8 +924,8 @@ func TestBatchEndToEnd(t *testing.T) {
 		t.Fatalf("meridian run: %+v\nthe job's output:\n%s", r, jobOutput(dir))
 	}
 	// The job ends as its worker does, which can be after the run's end.
-	waitUntil(t, "the cluster's job to complete", func() bool { j := cluster.Job(t, 2); return j != nil && j.State == "COMPLETED" })
-	j := cluster.Job(t, 2)
+	waitUntil(t, "the cluster's job to complete", func() bool { j := submitted(t, cluster); return j != nil && j.State == "COMPLETED" })
+	j := submitted(t, cluster)
 	binaries := filepath.Join(env["HOME"], ".cache", "meridian", "bin") + string(filepath.Separator)
 	if !strings.HasPrefix(j.Name, "meridian-") || !strings.Contains(j.Script, "exec '"+binaries) {
 		t.Errorf("the cluster's job is %s, of the script %q", j.Name, j.Script)
@@ -1027,8 +1041,8 @@ func TestBatchResumeKilled(t *testing.T) {
 	if log := stepLog(t, env, "1"); log != "one\ntwo\n" {
 		t.Errorf("the step's log is %q", log)
 	}
-	waitUntil(t, "the cluster's job to complete", func() bool { j := cluster.Job(t, 2); return j != nil && j.State == "COMPLETED" })
-	if cluster.Job(t, 3) != nil {
+	waitUntil(t, "the cluster's job to complete", func() bool { j := submitted(t, cluster); return j != nil && j.State == "COMPLETED" })
+	if len(cluster.State(t).Jobs) != 1 {
 		t.Errorf("the cluster's jobs are %+v", cluster.State(t).Jobs)
 	}
 }
@@ -1114,19 +1128,20 @@ func TestBatchCaller(t *testing.T) {
 			"      - run: echo main in job ${SLURM_JOB_ID:-none}\n      - uses: github/t/leaf\n        with: {$yaml: w.yaml}\n")
 	}
 	r := endedWithin(t, startCommand(t, env, withSources, "run", caller("hpc-here")))
-	if r.code != exitOK || !strings.Contains(r.stdout, "main step 0| main in job none\n") || !strings.Contains(r.stdout, "main step 1 › leaf step 0| leaf in job 2\n") {
+	leaf := submitted(t, cluster)
+	if r.code != exitOK || !strings.Contains(r.stdout, "main step 0| main in job none\n") || leaf == nil || !strings.Contains(r.stdout, "main step 1 › leaf step 0| leaf in job "+strconv.Itoa(leaf.ID)+"\n") {
 		t.Fatalf("meridian run of a caller in hpc-here: %+v\nthe jobs' output:\n%s", r, jobOutput(dir))
 	}
-	waitUntil(t, "the cluster's job to complete", func() bool { j := cluster.Job(t, 2); return j != nil && j.State == "COMPLETED" })
-	if cluster.Job(t, 3) != nil {
+	waitUntil(t, "the cluster's job to complete", func() bool { j := submitted(t, cluster); return j != nil && j.State == "COMPLETED" })
+	if len(cluster.State(t).Jobs) != 1 {
 		t.Errorf("the cluster's jobs are %+v", cluster.State(t).Jobs)
 	}
 	r = endedWithin(t, startCommand(t, env, withSources, "run", caller("hpc")))
 	if r.code != exitInvalid || !strings.Contains(r.stdout+r.stderr, string(problems.SchedulerCallerRefused.Code())) || strings.Contains(r.stdout, "main step 0") {
 		t.Errorf("meridian run of a caller in hpc: %+v", r)
 	}
-	if cluster.Job(t, 3) != nil {
-		t.Errorf("the caller was submitted: %+v", cluster.Job(t, 3))
+	if jobs := cluster.State(t).Jobs; len(jobs) != 1 {
+		t.Errorf("the caller was submitted: %+v", jobs)
 	}
 }
 
@@ -1151,7 +1166,7 @@ func TestBatchScancel(t *testing.T) {
 	cmd := startCommand(t, env, setUp, "run", workflow)
 	waitUntil(t, "the step to start", func() bool { return strings.Contains(cmd.stdout.String(), "main step 0| ready") },
 		func() string { return cmd.stdout.String() + cmd.stderr.String() + jobOutput(dir) })
-	scancel := exec.CommandContext(t.Context(), filepath.Join(cluster.Bin, "scancel"), "2")
+	scancel := exec.CommandContext(t.Context(), filepath.Join(cluster.Bin, "scancel"), strconv.Itoa(submitted(t, cluster).ID))
 	scancel.Env = cluster.Env(nil)
 	if out, err := scancel.CombinedOutput(); err != nil {
 		t.Fatalf("scancel: %v: %s", err, out)

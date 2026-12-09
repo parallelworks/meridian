@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/parallelworks/meridian/backend/batch"
 	"github.com/parallelworks/meridian/problems"
@@ -28,12 +29,10 @@ import (
 // submitting is scheduler_token_required, rather than the token stored in
 // a job.
 func (s *Scheduler) Submit(ctx context.Context, job *batch.Job) (string, error) {
-	if err := otherCluster(job.Environ, job.Cluster); err != nil {
+	environ, withheld, err := submitEnviron(job)
+	if err != nil {
 		return "", err
 	}
-	environ := commandEnviron(job.Environ)
-	withheld := getenv(environ, "SLURM_JWT") != ""
-	environ = slices.DeleteFunc(environ, func(kv string) bool { return strings.HasPrefix(kv, "SLURM_JWT=") })
 	out, err := s.run(ctx, "sbatch", submitArgs(job), environ, job.Script)
 	if ee, ok := errors.AsType[*exitError](err); ok {
 		return "", classify(ee, withheld)
@@ -46,6 +45,63 @@ func (s *Scheduler) Submit(ctx context.Context, job *batch.Job) (string, error) 
 		return "", fmt.Errorf("slurm: sbatch printed %q, not a job's ID", batch.Said(out))
 	}
 	return id, nil
+}
+
+// submitEnviron returns the environment sbatch submits job in, its own
+// but what changes what sbatch does, and SLURM_JWT, and whether a token
+// was withheld; or scheduler_cluster_variable where its environment would
+// send it to another cluster than job's.
+func submitEnviron(job *batch.Job) ([]string, bool, error) {
+	if err := otherCluster(job.Environ, job.Cluster); err != nil {
+		return nil, false, err
+	}
+	environ := commandEnviron(job.Environ)
+	withheld := getenv(environ, "SLURM_JWT") != ""
+	environ = slices.DeleteFunc(environ, func(kv string) bool { return strings.HasPrefix(kv, "SLURM_JWT=") })
+	return environ, withheld, nil
+}
+
+// estimatePattern is sbatch --test-only's estimate, on its standard error,
+// in every release (testdata's 18a–18w): the time it would start the job.
+var estimatePattern = regexp.MustCompile(`(?m)^sbatch: Job \d+ to start at (\S+) using `)
+
+// Estimate asks sbatch --test-only when Slurm would start job: with the
+// options Submit would give it, its script on standard input, in the
+// environment Submit would submit it in, and SLURM_TIME_FORMAT=%s, so that
+// the time is Unix seconds, as each release prints it (18a), or else in
+// its default form, in the local time (18b). A refusal is classify's, as
+// Submit's: the controller's own, as allocation failure: (18h, 18k, 18m),
+// is a *batch.Rejected, but for what passes.
+func (s *Scheduler) Estimate(ctx context.Context, job *batch.Job) (time.Time, error) {
+	environ, withheld, err := submitEnviron(job)
+	if err != nil {
+		return time.Time{}, err
+	}
+	_, stderr, err := s.runBoth(ctx, "sbatch", append([]string{"--test-only"}, submitArgs(job)...), append(environ, "SLURM_TIME_FORMAT=%s"), job.Script)
+	if ee, ok := errors.AsType[*exitError](err); ok {
+		return time.Time{}, classify(ee, withheld)
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	return parseEstimate(stderr)
+}
+
+// parseEstimate reads sbatch --test-only's estimate, in Unix seconds, or
+// as Slurm's default time format gives it, in the local time.
+func parseEstimate(stderr string) (time.Time, error) {
+	m := estimatePattern.FindStringSubmatch(stderr)
+	if m == nil {
+		return time.Time{}, fmt.Errorf("slurm: sbatch --test-only said %q, without when the job would start", batch.Said(stderr))
+	}
+	if t, ok := epoch(m[1]); ok {
+		return t, nil
+	}
+	t, err := time.ParseInLocation("2006-01-02T15:04:05", m[1], time.Local)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("slurm: sbatch --test-only said the job would start at %q, which can't be read", batch.Said(m[1]))
+	}
+	return t, nil
 }
 
 // submitArgs returns sbatch's arguments for job: the member's directives
@@ -142,6 +198,10 @@ const policy = "Job violates accounting/QOS policy"
 // mention one.
 var submitLimitPattern = regexp.MustCompile(`^(Assoc|QOS)\w*SubmitJob\w*Limit$`)
 
+// getoptPattern is a refusal of getopt_long's, of an option sbatch doesn't
+// have, can't tell, or takes a value of otherwise (testdata's 17c–17e).
+var getoptPattern = regexp.MustCompile(`^sbatch: (unrecognized option|invalid option|option .* (is ambiguous|requires an argument|doesn't allow an argument))`)
+
 // classify returns the error of a failed sbatch, whose environment had a
 // token withheld or not: scheduler_token_required where the token was,
 // and sbatch couldn't authenticate without it; a *batch.Rejected with what
@@ -156,6 +216,17 @@ func classify(e *exitError, withheld bool) error {
 	submitLimit := false
 	for line := range strings.Lines(e.stderr) {
 		line = strings.TrimSpace(line)
+		// --test-only's refusal, which says what the controller said, as
+		// "Batch job submission failed: " does of a submission's (18h).
+		if f, ok := strings.CutPrefix(line, "allocation failure: "); ok {
+			failed = f
+			continue
+		}
+		// getopt_long's own, of an option a release doesn't have (17c–17e).
+		if getoptPattern.MatchString(line) {
+			said = append(said, strings.TrimPrefix(line, "sbatch: "))
+			continue
+		}
 		rest, ok := strings.CutPrefix(line, "sbatch: error: ")
 		if !ok {
 			continue

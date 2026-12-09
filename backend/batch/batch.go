@@ -52,6 +52,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -88,9 +89,16 @@ type Scheduler interface {
 	// Partition returns the partition named, or the cluster's default for
 	// "", and false where there is none.
 	Partition(ctx context.Context, name string) (Partition, bool, error)
+	// Nodes returns what each node of the partition named has, which Probe
+	// offers a job where its member doesn't declare what it offers.
+	Nodes(ctx context.Context, partition string) ([]Node, error)
 	// Submit submits job, and returns its ID. A refusal that submitting
 	// again won't change is a *Rejected.
 	Submit(ctx context.Context, job *Job) (string, error)
+	// Estimate says when the scheduler would start job, were Submit to
+	// submit it now, as Submit would, without submitting it. A refusal
+	// that submitting won't change is a *Rejected.
+	Estimate(ctx context.Context, job *Job) (time.Time, error)
 	// Statuses says what the scheduler lists of the jobs ids, on a cluster
 	// that keeps accounting or not: one it no longer lists is missing.
 	Statuses(ctx context.Context, ids []string, accounting bool) (map[string]JobStatus, error)
@@ -201,6 +209,21 @@ type Partition struct {
 	// MaxSeconds and DefaultSeconds are its longest walltime and the one a
 	// job that asks for none gets, or 0 for none.
 	MaxSeconds, DefaultSeconds int64
+	// MaxCPUsPerNode is the most CPUs a job gets of each node, and
+	// MaxMemPerNode the most memory, in bytes, or MaxMemPerCPU the most
+	// for each CPU it gets there; each 0 for no limit.
+	MaxCPUsPerNode, MaxMemPerNode, MaxMemPerCPU int64
+}
+
+// A Node is what one of a partition's nodes has: its CPUs, its memory, in
+// bytes, and its GPUs, by their type, "" for those without one; each
+// known only where its Known says.
+type Node struct {
+	CPUs, Memory int64
+	GPUs         map[string]int64
+	// KnownCPUs, KnownMemory and KnownGPUs say which of them the scheduler
+	// said, or could be read.
+	KnownCPUs, KnownMemory, KnownGPUs bool
 }
 
 // A Job is what the driver submits.
@@ -286,6 +309,12 @@ type Driver struct {
 	infos   cached[*Info]
 	partsMu sync.Mutex
 	parts   map[string]*cached[partitionFact]
+	// nodes are what each partition's nodes have, by its name, which
+	// partsMu guards too.
+	nodes map[string]*cached[[]Node]
+	// estimates are the scheduler's estimates of when it would start a job
+	// (estimate).
+	estimates estimates
 	// tags are the clusters' tags (tag), by the cluster's name, which
 	// tagsMu guards.
 	tagsMu  sync.Mutex
@@ -311,9 +340,13 @@ type timing struct {
 	// it is withdrawn: a scheduler can give one for a while of a job it
 	// then runs.
 	stuck time.Duration
-	// facts is how long Info and partitions are kept, and failed how long
-	// a failure to get them is.
+	// facts is how long Info, partitions and their nodes are kept, and
+	// failed how long a failure to get them, or an estimate, is.
 	facts, failed time.Duration
+	// estimate is how long the scheduler's estimate of when it would start
+	// a job is kept, and startsNow how soon an estimate is of a job that
+	// starts now.
+	estimate, startsNow time.Duration
 	// idle is how long a job nobody asks about stays watched.
 	idle time.Duration
 	// refresh bounds one snapshot's commands.
@@ -332,6 +365,7 @@ type timing struct {
 
 var defaultTiming = timing{
 	poll: 15 * time.Second, grace: 2 * time.Minute, stuck: 2 * time.Minute, facts: time.Minute, failed: 15 * time.Second,
+	estimate: 30 * time.Second, startsNow: 10 * time.Second,
 	idle: 10 * time.Minute, refresh: 2 * time.Minute, touch: 30 * time.Second, forced: 5 * time.Second, now: time.Now,
 }
 
@@ -358,6 +392,8 @@ func (d *Driver) init() {
 		}
 		d.poll = &poller{d: d, live: map[string]*watch{}}
 		d.parts = map[string]*cached[partitionFact]{}
+		d.nodes = map[string]*cached[[]Node]{}
+		d.estimates.m = map[string]*estimateEntry{}
 		d.submits = make(chan struct{}, maxSubmits)
 	})
 }
@@ -636,12 +672,17 @@ func (d *Driver) member(ctx context.Context, m *backend.Member) (*Settings, Part
 // Probe says whether m can run a job that asks for demand: whether its
 // scheduler's commands are there, safe to run and of a release the driver
 // supports, its partition is there and up, its walltimes fit the
-// partition's, and this machine has an address its workers can reach it
-// at. A job that fits would queue: the scheduler decides when it starts.
-// Every Fit says that m is a batch scheduler's member (backend.Fit.Batch),
-// on which the coordinator places no job that calls a workflow, whose run
-// it would hold its allocation for. Demand.Parked is ignored: an
-// allocation can't lend what it holds.
+// partition's, it offers what the job asks for, as it declares it or
+// else as its partition's nodes have it, its directives set nothing the
+// job's resources: do, and this machine has an address its workers can
+// reach it at; and how soon the job would start, as the scheduler
+// estimates it: within startsNow, it starts now, and otherwise it would
+// queue. A job the scheduler refuses as it would submit it, as with an
+// account the member can't use, is scheduler_rejected, before anything
+// is submitted. Every Fit says that m is a batch scheduler's member
+// (backend.Fit.Batch), on which the coordinator places no job that calls
+// a workflow, whose run it would hold its allocation for. Demand.Parked is
+// ignored: an allocation can't lend what it holds.
 func (d *Driver) Probe(ctx context.Context, m *backend.Member, demand backend.Demand) (backend.Fit, error) {
 	fit, err := d.probe(ctx, m, demand)
 	fit.Batch = true
@@ -659,21 +700,14 @@ func (d *Driver) probe(ctx context.Context, m *backend.Member, demand backend.De
 	if prob != nil {
 		return backend.Fit{Problem: prob}, nil //nolint:nilerr // what is wrong with the member is the Fit's, not the call's
 	}
-	for _, r := range []struct {
-		name        string
-		asks, offer int64
-	}{
-		{"cpu", demand.Resources.MilliCPU, m.Resources.MilliCPU},
-		{"memory", demand.Resources.Memory, m.Resources.Memory},
-		{"gpu", int64(demand.Resources.GPU), int64(m.Resources.GPU)},
-	} {
-		// What a member doesn't declare, its scheduler decides.
-		if r.offer > 0 && r.asks > r.offer {
-			fit.Problem = problems.ResourcesExceedMember.Problem(problems.Params{"member": m.Name, "resource": r.name, "asks": r.asks, "offers": r.offer})
-			return fit, nil
-		}
+	prob, err = d.offers(ctx, m, s, p, demand.Resources)
+	if err != nil {
+		return fitOf(err)
 	}
-	if prob := conflict(m, s, demand.Resources); prob != nil {
+	if prob == nil {
+		prob = conflict(m, s, demand.Resources)
+	}
+	if prob != nil {
 		fit.Problem = prob
 		return fit, nil //nolint:nilerr // what is wrong with the member is the Fit's, not the call's
 	}
@@ -685,11 +719,70 @@ func (d *Driver) probe(ctx context.Context, m *backend.Member, demand backend.De
 	if err := ensureDir(d.Dir); err != nil {
 		return fitOf(err)
 	}
-	if _, _, err := d.Binary(); err != nil {
+	path, _, err := d.Binary()
+	if err != nil {
+		return fitOf(err)
+	}
+	info, err := d.info(ctx)
+	if err != nil {
+		return fitOf(err)
+	}
+	job := d.estimateJob(m, s, fit, demand, info, path)
+	// A walltime longer than the member allows, the coordinator refuses
+	// (walltime_exceeds_member), rather than the scheduler.
+	if unit := max(fit.WalltimeUnitSeconds, 1); fit.MaxWalltimeSeconds > 0 && (job.WalltimeSeconds+unit-1)/unit*unit > fit.MaxWalltimeSeconds {
+		fit.Availability = backend.WouldQueue
+		return fit, nil
+	}
+	start, err := d.estimate(ctx, job)
+	if r, ok := errors.AsType[*Rejected](err); ok {
+		fit.Problem = problems.SchedulerRejected.Problem(problems.Params{"member": m.Name, "reason": r.Said})
+		return fit, nil
+	}
+	if err != nil {
 		return fitOf(err)
 	}
 	fit.Availability = backend.WouldQueue
+	if start.Sub(d.timing.now()) <= d.timing.startsNow {
+		fit.Availability = backend.StartsNow
+	}
 	return fit, nil
+}
+
+// offers returns resources_exceed_member where a job that asks for r
+// asks for more of a resource than m offers a node: what m declares, or
+// else what its partition p's nodes offer (nodeOffers), which it asks the
+// scheduler for only where the job asks for what m doesn't declare; or
+// nil where it doesn't.
+func (d *Driver) offers(ctx context.Context, m *backend.Member, s *Settings, p Partition, r backend.Resources) (*problem.Problem, error) {
+	type ask struct {
+		name     string
+		asks     int64
+		declared int64
+	}
+	asks := []ask{
+		{"cpu", r.MilliCPU, m.Resources.MilliCPU},
+		{"memory", r.Memory, m.Resources.Memory},
+		{"gpu", int64(r.GPU), int64(m.Resources.GPU)},
+	}
+	var nodes [3]offer
+	if slices.ContainsFunc(asks, func(a ask) bool { return a.asks > 0 && a.declared == 0 }) {
+		ns, err := d.partitionNodes(ctx, p.Name)
+		if err != nil {
+			return nil, err
+		}
+		nodes[0], nodes[1], nodes[2] = nodeOffers(s, p, ns)
+	}
+	for i, a := range asks {
+		o := nodes[i]
+		if a.declared > 0 {
+			o = offer{value: a.declared, known: true}
+		}
+		if a.asks > 0 && o.known && a.asks > o.value {
+			return problems.ResourcesExceedMember.Problem(problems.Params{"member": m.Name, "resource": a.name, "asks": a.asks, "offers": o.value}), nil
+		}
+	}
+	return nil, nil
 }
 
 // conflict returns scheduler_directive_conflict for the first of m's

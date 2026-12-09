@@ -344,6 +344,9 @@ func TestSlurmDirectives(t *testing.T) {
 	_, err = d.Place(t.Context(), refused, backend.PlaceRequest{Attempt: "a0", BootstrapToken: "t"})
 	kindtest.Want(t, err, problems.SchedulerDirectiveRefused)
 
+	c.Update(t, func(s *schedtest.State) {
+		s.Partitions[0].Nodes = []schedtest.Node{{Name: "n1", CPUs: "2", Memory: "4000", Gres: "gpu:4"}}
+	})
 	m := &backend.Member{Name: "m", Backend: "slurm", Settings: jsontext.Value(`{"partition":"debug","directives":["-C a100","--mem=64G","--gres=gpu:2 -c2"]}`)}
 	for _, tc := range []struct {
 		asks      backend.Resources
@@ -365,9 +368,10 @@ func TestSlurmDirectives(t *testing.T) {
 		_, err = d.Place(t.Context(), m, backend.PlaceRequest{Attempt: "a0", BootstrapToken: "t", Resources: tc.asks})
 		kindtest.Want(t, err, problems.SchedulerDirectiveConflict)
 	}
-	// sbatch --version, as Info asks it, and no job.
+	// sbatch --version, as Info asks it, and --test-only, as Probe asks
+	// it, and no job.
 	submitted := func() [][]string {
-		return slices.DeleteFunc(c.Calls(t, "sbatch"), func(args []string) bool { return slices.Equal(args, []string{"--version"}) })
+		return slices.DeleteFunc(c.Calls(t, "sbatch"), func(args []string) bool { return args[0] == "--version" || args[0] == "--test-only" })
 	}
 	if got := submitted(); len(got) != 0 {
 		t.Errorf("sbatch submitted %q", got)
@@ -386,5 +390,69 @@ func TestSlurmDirectives(t *testing.T) {
 	}
 	if got := submitted(); len(got) != 1 || !slices.Equal(got[0], want) {
 		t.Errorf("sbatch's arguments are %q, want %q", got, want)
+	}
+}
+
+// TestSlurmProbe checks Probe on a Slurm cluster: it asks sbatch
+// --test-only, with the options Place would give the job, but in the
+// driver's directory, and says the job starts now, as the cluster
+// estimates, or would queue, once its estimate is past; asks again only
+// once the estimate is 30 seconds old; leaves out a member whose job
+// sbatch refuses, with what it said (testdata's 18h), and one whose job
+// asks for more than its partition's nodes have, as sinfo says them.
+func TestSlurmProbe(t *testing.T) {
+	t.Parallel()
+	d, c, cl := slurmDriver(t)
+	demand := backend.Demand{Resources: backend.Resources{MilliCPU: 2000}, TimeoutSeconds: 600}
+	for range 2 {
+		fit, err := d.Probe(t.Context(), member, demand)
+		if err != nil || fit.Problem != nil || fit.Availability != backend.StartsNow {
+			t.Fatalf("an idle cluster: %+v, %v", fit, err)
+		}
+	}
+	want := []string{
+		"--test-only", "--parsable", "--no-requeue", "--export=ALL", "--job-name=meridian-estimate", "--output=" + d.Dir + "/out", "--chdir=" + d.Dir,
+		"--partition=debug", "--time=15", "--ntasks-per-node=1", "--cpus-per-task=2",
+	}
+	estimates := func() [][]string {
+		return slices.DeleteFunc(c.Calls(t, "sbatch"), func(args []string) bool { return args[0] != "--test-only" })
+	}
+	if got := estimates(); len(got) != 1 || !slices.Equal(got[0], want) {
+		t.Errorf("sbatch --test-only's arguments are %q, want %q", got, want)
+	}
+	if got := c.TimeFormats(t, "sbatch"); !slices.Contains(got, "%s") {
+		t.Errorf("sbatch ran with SLURM_TIME_FORMAT %q", got)
+	}
+	c.Update(t, func(s *schedtest.State) { s.TestOnly.Start = time.Now().Add(time.Hour) })
+	cl.advance(30 * time.Second)
+	if fit, err := d.Probe(t.Context(), member, demand); err != nil || fit.Availability != backend.WouldQueue {
+		t.Errorf("a busy cluster: %+v, %v", fit, err)
+	}
+	if got := estimates(); len(got) != 2 {
+		t.Errorf("sbatch --test-only was asked %d times", len(got))
+	}
+	refused, err := os.ReadFile("../slurm/testdata/24.11.5/18h-test-only-constraint.stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Update(t, func(s *schedtest.State) { s.TestOnly = schedtest.TestOnly{Stderr: string(refused), Exit: 1} })
+	cl.advance(30 * time.Second)
+	fit, err := d.Probe(t.Context(), member, demand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kindtest.Want(t, fit.Problem, problems.SchedulerRejected); got.Params["reason"] != "Invalid feature specification" {
+		t.Errorf("params %v", got.Params)
+	}
+	// n1, of 2 CPUs and 4000 megabytes, the fake's.
+	fit, err = d.Probe(t.Context(), member, backend.Demand{Resources: backend.Resources{MilliCPU: 3000}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kindtest.Want(t, fit.Problem, problems.ResourcesExceedMember); got.Params["offers"] != int64(2000) {
+		t.Errorf("params %v", got.Params)
+	}
+	if got := c.Calls(t, "sinfo"); len(got) != 1 || !slices.Equal(got[0], []string{"--noheader", "--Node", "--partition=debug", "--format=%N|%c|%m|%G"}) {
+		t.Errorf("sinfo was called with %q", got)
 	}
 }
