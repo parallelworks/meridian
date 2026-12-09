@@ -56,6 +56,15 @@ captured on 2026-12-09, with `./run.sh <image> <directory> noacct|acct
 17`, from images built from the same layers as the rest, whose packages,
 as `dpkg.txt` says them, and whose `slurm.conf`, were the same.
 
+With `21`, `capture.sh` takes only those from 21 on
+(`capture/capture-21.sh`), which it otherwise takes after 17's: pairs of
+`--test-only` and real `sbatch` of the same job, `NNa` and `NNb`, and,
+where `sbatch` took the job, why it pends, `NNc`. It sets the cluster up
+three times (`slurm-21a.conf`, `slurm-21b.conf`, `slurm-21c.conf`), and
+writes its command lines to `commands-21.txt` and its jobs to
+`JOBS-21.txt`. Those were captured on 2026-12-09 too, with `./run.sh
+<image> <directory> noacct|acct 21`.
+
 ## What they show
 
 - `--nodes=2 --ntasks=1` gets one node: sbatch says it can't run 1
@@ -112,6 +121,33 @@ as `dpkg.txt` says them, and whose `slurm.conf`, were the same.
   memory in megabytes and `%G` its gres, as `gpu:tesla:2` (`20a`).
   `scontrol show partition` shows `MaxCPUsPerNode` and `MaxMemPerNode`,
   or `MaxMemPerCPU` in its place where it is set (`20g`).
+- `--test-only`'s refusal and real `sbatch`'s of the same job (`22`–`54`):
+  of a node drained (`22`), down (`24`) or in a plain reservation
+  (`25`), and of a constraint only a drained node has (`23`),
+  `--test-only` says `Requested node configuration is not available`,
+  and real `sbatch` takes the job, which pends; a MAINT reservation gets
+  an estimate, at its end (`26`). The same text is `--test-only`'s of
+  what no node has, as more memory, CPUs or GPUs, or a GPU type, than
+  any node has (`28`–`31`, `52`, `54`), which real `sbatch` refuses,
+  but 21.08 and 23.11 queue more CPUs than a node has (`30`). Where
+  `--test-only` refuses with another text, real `sbatch` refuses the same
+  job with it too, in each release: `Invalid feature specification`, of
+  a constraint no node has (`27`); `Invalid account or account/partition
+  combination specified`, where associations are enforced
+  (`23.11.4-accounting/32`, `33`); `Invalid qos specification`, where
+  QoS is (`23.11.4-accounting/41`); and `Requested time limit is invalid
+  (missing or exceeds some limit)` and `More processors requested than
+  permitted`, where `EnforcePartLimits=ALL` (`40`, `43`). Without
+  accounting, or with associations alone enforced, an account or a QoS
+  that isn't there gets an estimate, and the job is taken (`32`, `34`,
+  `41`).
+- `scontrol --all --oneliner show node` shows each node's partitions,
+  hidden ones only with `--all` (`36`, `36b`), `CPUTot`, `RealMemory`,
+  `Gres`, and, where they are set, `MemSpecLimit`, `CoreSpecCount` and
+  `CPUSpecList`; from 23.11, `CPUEfctv`, its CPUs but those kept for the
+  system (`50`). sinfo's `%c` and `%m` leave nothing out for them (`51`),
+  and Slurm refuses a job that needs what is kept (`52`, `54`), and
+  takes one that fits in the rest (`53`).
 
 ## Tokens and munge
 

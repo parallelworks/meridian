@@ -4,6 +4,7 @@
 # Usage: capture.sh acct|noacct
 # capture.sh acct|noacct 17 takes only the captures from 17 on, which
 # came later (capture-17.sh), so that they can be taken alone.
+# capture.sh acct|noacct 21 takes only those from 21 on (capture-21.sh).
 set -u
 ACCT=$1
 FROM=${2:-}
@@ -221,6 +222,10 @@ if [ "$FROM" = 17 ]; then
   . "$(dirname "$0")/capture-17.sh"
   exit
 fi
+if [ "$FROM" = 21 ]; then
+  . "$(dirname "$0")/capture-21.sh"
+  exit
+fi
 
 # ---- configuration -------------------------------------------------------
 cap 01-sbatch-version 'sbatch --version'
@@ -329,4 +334,5 @@ cap 12b-sacct-jobs-after-minjobage "sacct --allocations --noheader --parsable2 -
 squeue -t all -o '%i|%T|%r|%j' > /var/log/slurm/final-squeue.txt 2>&1
 
 . "$(dirname "$0")/capture-17.sh"
+. "$(dirname "$0")/capture-21.sh"
 log "done"
