@@ -108,9 +108,11 @@ test-openssh: ## Run the ssh backend's tests against OpenSSH's sshd, which SSHD 
 
 # test-slurm runs the tests that check the slurm backend against a real
 # Slurm cluster: Ubuntu 24.04's Slurm 23.11, one node, n1, in a container
-# of the image internal/slurmtest/testdata describes, built here, or taken
-# as it is already loaded where SLURM_IMAGE_BUILT is 1, as CI loads it
-# from its cache. The container is privileged, in a cgroup namespace of
+# of the image internal/slurmtest/testdata's Dockerfile describes, built
+# here, or taken as it is already loaded where SLURM_IMAGE_BUILT is 1, as
+# CI loads it from its cache, and set up by its entrypoint.sh, which runs
+# from the repository mounted in the container, so that a change to it
+# needs no new image. The container is privileged, in a cgroup namespace of
 # its own, so that Slurm can limit each job's memory in a cgroup of its
 # own, as the out-of-memory test needs. The tests' binaries are built
 # here, as this user, and run in the container as its user alice, who has
@@ -156,6 +158,7 @@ test-slurm: ## Run the slurm backend's tests against a real Slurm cluster, in Do
 	done && \
 	echo "docker run --privileged --cgroupns=private --hostname n1 $(SLURM_IMAGE), with accounting $(SLURM_ACCOUNTING)" && \
 	$(DOCKER) run -d --pull=never --init --name "$$name" --privileged --cgroupns=private --hostname n1 \
+		--entrypoint /meridian/internal/slurmtest/testdata/entrypoint.sh \
 		-e TEST_UID="$$(id -u)" -e TEST_GID="$$(id -g)" -e ACCOUNTING=$(SLURM_ACCOUNTING) \
 		-v "$$bin:/meridian-tests:ro" -v "$(CURDIR):/meridian:ro" "$$image" >/dev/null || exit 1; \
 	for i in $$(seq 180); do \

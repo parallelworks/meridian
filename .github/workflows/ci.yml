@@ -167,9 +167,10 @@ jobs:
     name: slurm (${{ matrix.variant }})
     runs-on: ubuntu-latest
     # The image takes about 6 minutes to build, where the cache doesn't
-    # have it, and the tests about 10; the tests' own timeouts, 15
-    # minutes for each package, set in the Makefile, fire first.
-    timeout-minutes: 45
+    # have it, or up to twice 15, where Ubuntu's snapshot server fails as
+    # it is built (below), and the tests about 10; the tests' own timeouts,
+    # 15 minutes for each package, set in the Makefile, fire first.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -191,14 +192,24 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/slurm-image.tar
-          key: slurm-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('internal/slurmtest/testdata/**') }}
+          # The image is what the Dockerfile builds: its entrypoint runs
+          # from the checkout (Makefile).
+          key: slurm-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('internal/slurmtest/testdata/Dockerfile') }}
       - name: Load the cluster's image
         if: steps.image.outputs.cache-hit == 'true'
         run: docker load --input "$RUNNER_TEMP/slurm-image.tar"
       - name: Build the cluster's image
         if: steps.image.outputs.cache-hit != 'true'
+        # Ubuntu's snapshot server, which the packages come from, has
+        # answered 503 for minutes at a time, past apt's own retries: a
+        # build that fails is tried once more, two minutes later.
         run: |
-          docker build --tag meridian-test-slurm internal/slurmtest/testdata
+          for attempt in 1 2; do
+            docker build --tag meridian-test-slurm internal/slurmtest/testdata && break
+            if [ "$attempt" = 2 ]; then exit 1; fi
+            echo "::warning::The cluster's image didn't build; trying again in two minutes"
+            sleep 120
+          done
           docker save --output "$RUNNER_TEMP/slurm-image.tar" meridian-test-slurm
       # The two variants can both build it, of which one keeps it: the
       # other's save finds the key taken, which only warns.
