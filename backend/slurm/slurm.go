@@ -301,16 +301,43 @@ func (s *Scheduler) Info(ctx context.Context) (*batch.Info, error) {
 }
 
 // memorySelected reports whether SelectTypeParameters, as scontrol shows
-// a cluster's or a partition's, as CR_CPU_MEMORY or CR_CORE, gives jobs
-// memory: one of its values is CR_MEMORY, or another of _MEMORY, in any
-// case (testdata's 60, 65, 66, 71).
+// a cluster's or a partition's, as CR_CPU_MEMORY or
+// CR_CORE,CR_ONE_TASK_PER_CORE, gives jobs memory: its type, the first of
+// its values, which Slurm's select_type_param_string writes as one of
+// CR_CPU, CR_CORE, CR_SOCKET and CR_MEMORY, and of each but the last,
+// with _MEMORY, is one of memory, in any case (testdata's 60, 65, 66, 71,
+// 80).
 func memorySelected(value string) bool {
-	for v := range strings.SplitSeq(strings.ToUpper(value), ",") {
-		if v == "CR_MEMORY" || strings.HasPrefix(v, "CR_") && strings.HasSuffix(v, "_MEMORY") {
-			return true
-		}
+	switch selectType(value) {
+	case "CR_MEMORY", "CR_CPU_MEMORY", "CR_CORE_MEMORY", "CR_SOCKET_MEMORY":
+		return true
 	}
 	return false
+}
+
+// coreOrSocket reports whether a cluster's SelectTypeParameters lets a
+// partition's own count: Slurm's select plugin takes a partition's only
+// where the cluster's type is of cores or sockets (_setup_cr_type, in
+// src/plugins/select/cons_common/job_test.c of 21.08 and
+// src/plugins/select/cons_tres/job_test.c of 24.11, which ignores it
+// otherwise, saying so in slurmctld's log), as a partition of
+// CR_Core_Memory of a cluster of CR_CPU runs a job of what its nodes keep
+// for the system, and one of CR_Core of a cluster of CR_CPU_Memory
+// refuses it, and one of CR_Core_Memory of a cluster of CR_Core does
+// (testdata's 77, 79, 81).
+func coreOrSocket(value string) bool {
+	switch selectType(value) {
+	case "CR_CORE", "CR_CORE_MEMORY", "CR_SOCKET", "CR_SOCKET_MEMORY":
+		return true
+	}
+	return false
+}
+
+// selectType returns the type of SelectTypeParameters, the first of its
+// values, in capitals, or "" for none.
+func selectType(value string) string {
+	t, _, _ := strings.Cut(strings.ToUpper(strings.TrimSpace(value)), ",")
+	return t
 }
 
 // parseConfig reads scontrol show config's output. Accounting is on
@@ -319,7 +346,8 @@ func memorySelected(value string) bool {
 // parentheses, or its name; and SrunPortRange the ports compute nodes
 // connect to a login node at, or 0-0 for any. Memory is given to jobs
 // where SelectTypeParameters says (memorySelected), and not where it
-// doesn't, or isn't shown.
+// doesn't, or isn't shown; and a partition's own counts where its type is
+// of cores or sockets (coreOrSocket).
 func parseConfig(out string) *batch.Info {
 	info := new(batch.Info)
 	for line := range strings.Lines(out) {
@@ -336,7 +364,7 @@ func parseConfig(out string) *batch.Info {
 		case "AccountingStorageType":
 			info.Accounting = strings.HasPrefix(value, "accounting_storage/") && value != "accounting_storage/none"
 		case "SelectTypeParameters":
-			info.MemoryConsumable = memorySelected(value)
+			info.MemoryConsumable, info.PartitionSelect = memorySelected(value), coreOrSocket(value)
 		case "SrunPortRange":
 			if first, last, ok := PortRange(value); ok {
 				info.FirstPort, info.LastPort = first, last
@@ -501,16 +529,14 @@ var hostlistPattern = regexp.MustCompile(`^[A-Za-z0-9_.][A-Za-z0-9_.\-\[\],]*$`)
 // FUTURE node, which a partition's list can name, isn't shown: scontrol
 // says it isn't found, on its standard output, and exits 1, having shown
 // the others (62, 62e, 62f), which count; as no node does of a list of
-// only such nodes (62d). A
-// partition of no nodes, of a list too long to ask of, or whose nodes
-// are more than scontrol's output is read of (maxOutput), has none that
-// can be told, which leaves what a job may ask to Slurm.
+// only such nodes (62d). A partition of no nodes, of a list too long to
+// ask of, or of one that isn't a list as hostlistPattern has one, or
+// whose nodes are more than scontrol's output is read of (maxOutput), has
+// none that can be told, which leaves what a job may ask to Slurm, rather
+// than a Probe that never answers.
 func (s *Scheduler) Nodes(ctx context.Context, p batch.Partition) ([]batch.Node, error) {
-	if p.Nodes == "" || p.Nodes == "(null)" || len(p.Nodes) > maxHostlist {
+	if p.Nodes == "" || p.Nodes == "(null)" || len(p.Nodes) > maxHostlist || !hostlistPattern.MatchString(p.Nodes) {
 		return nil, nil
-	}
-	if !hostlistPattern.MatchString(p.Nodes) {
-		return nil, fmt.Errorf("slurm: the partition %s names its nodes %q, which isn't a list of them", p.Name, batch.Said(p.Nodes))
 	}
 	out, err := s.query(ctx, "scontrol", []string{"--all", "--oneliner", "show", "node", p.Nodes})
 	if ee, ok := errors.AsType[*exitError](err); ok && strings.TrimSpace(ee.stderr) == "" {

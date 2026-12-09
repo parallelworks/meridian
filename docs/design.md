@@ -5601,15 +5601,17 @@ node` says of the nodes the partition names, a node drained or down
 among them, which comes back: its CPUs but those it keeps for the system
 (`CPUEfctv`, or `CPUSpecList`), its memory, but what it keeps for the
 system (`MemSpecLimit`) where Slurm gives jobs memory, as the cluster's
-`SelectTypeParameters`, or the partition's own, says, and its GPUs of the
+`SelectTypeParameters` says, or the partition's own, where the
+cluster's is of cores or sockets, as Slurm only then takes it, and its
+GPUs of the
 member's `gpu-type`, or of any where it names none, but for what the
 partition allows a job of a node (`MaxCPUsPerNode`, `MaxMemPerNode`,
 `MaxMemPerCPU`). A job no node holds is `resources_exceed_member`, of
 what no node has enough of, with the most any has, or else of the first
 of its CPUs, memory and GPUs that a node holding all the rest has any
 of, with the most such a node has. A partition whose nodes can't be read,
-as of a list of them too long to ask about, or more than a command's
-output is read of, offers what Slurm decides, as one of no nodes does;
+as of a list of them too long to ask about, or that isn't one, or more
+than a command's output is read of, offers what Slurm decides, as one of no nodes does;
 and a FUTURE node, which `scontrol` doesn't show, offers nothing, though
 `sbatch` would queue a job only it could hold. Of any other member, Slurm is asked when it
 would start the job, as `sbatch --test-only` estimates it, with the

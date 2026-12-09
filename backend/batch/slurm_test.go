@@ -494,9 +494,14 @@ func TestSlurmProbe(t *testing.T) {
 		{asks: backend.Resources{MilliCPU: 3000, Memory: 2000 << 20}, resource: "cpu", offers: 2000},
 		{cr: "CR_CPU", asks: backend.Resources{Memory: 64000 << 20}},
 		{cr: "CR_CPU", asks: backend.Resources{Memory: 64001 << 20}, resource: "memory", offers: 64000 << 20},
-		// A partition's own, which says otherwise than the cluster's (69).
-		{part: "CR_CORE", asks: backend.Resources{Memory: 64000 << 20}},
-		{cr: "CR_CPU", part: "CR_CORE_MEMORY", asks: backend.Resources{Memory: 60001 << 20}, resource: "memory", offers: 60000 << 20},
+		// A partition's own, which says otherwise than the cluster's, counts
+		// only where the cluster's is of cores or sockets (testdata's 69,
+		// 77, 79, 81).
+		{cr: "CR_CORE_MEMORY", part: "CR_CORE", asks: backend.Resources{Memory: 64000 << 20}},
+		{cr: "CR_CORE", part: "CR_CORE_MEMORY", asks: backend.Resources{Memory: 60001 << 20}, resource: "memory", offers: 60000 << 20},
+		{cr: "CR_CORE,CR_ONE_TASK_PER_CORE", asks: backend.Resources{Memory: 64000 << 20}},
+		{part: "CR_CORE", asks: backend.Resources{Memory: 60001 << 20}, resource: "memory", offers: 60000 << 20},
+		{cr: "CR_CPU", part: "CR_CORE_MEMORY", asks: backend.Resources{Memory: 64000 << 20}},
 	} {
 		if tc.cr != "" || tc.part != "" {
 			// Where it doesn't, as of CR_CPU, a node's memory kept for the

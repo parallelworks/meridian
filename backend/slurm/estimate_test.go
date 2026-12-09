@@ -328,12 +328,9 @@ func TestNodes(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].CPUs != 4 {
 		t.Errorf("Nodes of a list that names a node that isn't shown: %+v, %v", got, err)
 	}
-	for _, nodes := range []string{"-n1", "n1 n2", "n1;n2", "n[1-2]\n"} {
-		if _, err := s.Nodes(t.Context(), batch.Partition{Name: "debug", Nodes: nodes}); err == nil {
-			t.Errorf("Nodes of %q", nodes)
-		}
-	}
-	for _, nodes := range []string{"", "(null)", strings.Repeat("n1,", maxHostlist/3+1)} {
+	// Of a list that isn't one, too, as none at all, rather than an error
+	// a Probe would never get past.
+	for _, nodes := range []string{"", "(null)", strings.Repeat("n1,", maxHostlist/3+1), "-n1", "n1 n2", "n1;n2", "n[1-2]\n"} {
 		if got, err := s.Nodes(t.Context(), batch.Partition{Name: "debug", Nodes: nodes}); err != nil || got != nil {
 			t.Errorf("Nodes of %.20q: %+v, %v", nodes, got, err)
 		}
@@ -385,12 +382,83 @@ func TestFixtureSelect(t *testing.T) {
 			}
 		}
 	}
-	for value, want := range map[string]bool{
-		"CR_Memory": true, "CR_CPU_MEMORY": true, "cr_core_memory": true, "CR_Socket_Memory,CR_LLN": true,
-		"CR_CPU": false, "CR_CORE": false, "NONE": false, "CR_CPU,OTHER_CONS_RES": false, "": false, "MEMORY": false,
+	for value, want := range map[string][2]bool{
+		"CR_Memory": {true, false}, "CR_CPU_MEMORY": {true, false}, "cr_core_memory": {true, true}, "CR_Socket_Memory,CR_LLN": {true, true},
+		"CR_CPU": {false, false}, "CR_CORE": {false, true}, "CR_SOCKET": {false, true}, "NONE": {false, false}, "": {false, false},
+		"CR_CPU,OTHER_CONS_RES": {false, false}, "MEMORY": {false, false}, "CR_CORE,CR_ONE_TASK_PER_CORE": {false, true},
+		"CR_CPU,CR_CORE_DEFAULT_DIST_BLOCK": {false, false}, "CR_CPU,CR_SOCKET_MEMORY": {false, false},
 	} {
-		if got := memorySelected(value); got != want {
-			t.Errorf("memorySelected(%q) is %v", value, got)
+		if got := [2]bool{memorySelected(value), coreOrSocket(value)}; got != want {
+			t.Errorf("%q gives memory, and lets a partition's own count: %v, want %v", value, got, want)
+		}
+	}
+}
+
+// TestFixturePartitionSelect checks, in every release, when a partition's
+// own SelectTypeParameters counts, as Slurm says by what it does of a job
+// of 950 of a node's 1000 megabytes, 200 of which the node keeps for the
+// system: a partition of CR_Core_Memory of a cluster of CR_CPU doesn't,
+// and runs it (77); one of CR_Core of a cluster of CR_CPU_Memory doesn't,
+// and refuses it (79); and one of CR_Core_Memory of a cluster of CR_Core,
+// with a flag beside it, does, and refuses it (81), and runs one of 750
+// (82); and the cluster's other partition, which says nothing, runs one of
+// 950 (83). Where memory is given, the node offers 800 megabytes, and
+// otherwise 1000.
+func TestFixturePartitionSelect(t *testing.T) {
+	t.Parallel()
+	confSelect := func(release, conf, prefix string) string {
+		data, err := os.ReadFile(filepath.Join("testdata", release, conf))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.Lines(string(data)) {
+			if strings.HasPrefix(line, prefix) {
+				_, v, _ := strings.Cut(line[strings.Index(line, "SelectTypeParameters="):], "=")
+				return strings.Fields(v)[0]
+			}
+		}
+		t.Fatalf("%s %s has no %s", release, conf, prefix)
+		return ""
+	}
+	own := func(t *testing.T, release, name string) batch.Partition {
+		t.Helper()
+		out, _, _ := captured(t, release, name)
+		for _, p := range parsePartitions(out) {
+			if p.Name == "own" {
+				return p.Partition
+			}
+		}
+		t.Fatalf("%s %s has no partition own", release, name)
+		return batch.Partition{}
+	}
+	for _, release := range releases {
+		config := func(name string) *batch.Info {
+			out, _, _ := captured(t, release, name)
+			return parseConfig(out)
+		}
+		b := &batch.Info{MemoryConsumable: memorySelected(confSelect(release, "slurm-75b.conf", "SelectTypeParameters=")), PartitionSelect: coreOrSocket(confSelect(release, "slurm-75b.conf", "SelectTypeParameters="))}
+		cSel := confSelect(release, "slurm-75c.conf", "PartitionName=own")
+		cOwn := batch.Partition{OwnSelect: true, MemoryConsumable: memorySelected(cSel)}
+		for _, tc := range []struct {
+			pair string
+			info *batch.Info
+			p    batch.Partition
+			asks int64
+		}{
+			{"77", config("75-scontrol-show-config"), own(t, release, "76-scontrol-show-partition"), 950},
+			{"79", b, own(t, release, "78-scontrol-show-partition"), 950},
+			{"81", config("80-scontrol-show-config"), cOwn, 950},
+			{"82", config("80-scontrol-show-config"), cOwn, 750},
+			{"83", config("80-scontrol-show-config"), batch.Partition{}, 950},
+		} {
+			offers := int64(1000)
+			if tc.p.GivesMemory(tc.info) {
+				offers -= 200
+			}
+			_, _, code := captured(t, release, tc.pair+"b-sbatch")
+			if fits := tc.asks <= offers; fits != (code == 0) {
+				t.Errorf("%s %s: a job of %d megabytes, of %d offered, fits: %v, and sbatch exited %d", release, tc.pair, tc.asks, offers, fits, code)
+			}
 		}
 	}
 }

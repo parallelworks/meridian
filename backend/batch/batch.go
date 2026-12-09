@@ -204,8 +204,9 @@ type Info struct {
 	// MemoryConsumable says whether the scheduler gives jobs a node's
 	// memory, as it gives them its CPUs, and so keeps from them what a
 	// node keeps for the system (Node.MemSpec), but in a partition that
-	// says otherwise (Partition.OwnSelect).
-	MemoryConsumable bool
+	// says otherwise (Partition.OwnSelect), where PartitionSelect says a
+	// partition's own counts.
+	MemoryConsumable, PartitionSelect bool
 }
 
 // A Partition is a partition, or a PBS queue.
@@ -226,8 +227,19 @@ type Partition struct {
 	Nodes string
 	// OwnSelect says whether the partition says itself whether its jobs
 	// are given memory, which MemoryConsumable then says, in place of the
-	// cluster's (Info.MemoryConsumable).
+	// cluster's (Info.MemoryConsumable), where the cluster's lets it
+	// (Info.PartitionSelect).
 	OwnSelect, MemoryConsumable bool
+}
+
+// GivesMemory reports whether the scheduler gives jobs of p, on a cluster
+// info describes, its nodes' memory: as the partition says, where it says
+// and the cluster lets it, or else as the cluster says.
+func (p Partition) GivesMemory(info *Info) bool {
+	if p.OwnSelect && info.PartitionSelect {
+		return p.MemoryConsumable
+	}
+	return info.MemoryConsumable
 }
 
 // A Node is what one of a partition's nodes has: its CPUs, but those it
@@ -799,11 +811,7 @@ func (d *Driver) offers(ctx context.Context, m *backend.Member, s *Settings, p P
 	if err != nil {
 		return nil, err
 	}
-	memory := info.MemoryConsumable
-	if p.OwnSelect {
-		memory = p.MemoryConsumable
-	}
-	return nodeProblem(m, s, p, nodes, memory, undeclared), nil
+	return nodeProblem(m, s, p, nodes, p.GivesMemory(info), undeclared), nil
 }
 
 // conflict returns scheduler_directive_conflict for the first of m's
