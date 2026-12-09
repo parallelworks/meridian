@@ -10,6 +10,7 @@
 # slurmdbd.conf, which holds the database's password, are left out.
 # A fourth argument of 21 has it take those from 21 on.
 # A fourth argument of 60 has it take those from 60 on.
+# A fourth argument of 75 has it take those from 75 on.
 set -eu
 image=$1 out=$2 acct=$3
 name=slurm-capture-$image-$acct

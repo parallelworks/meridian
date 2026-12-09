@@ -76,6 +76,17 @@ and n2, n3, down, and n9, FUTURE, set up three times, of
 jobs in `JOBS-60.txt`. Those were captured on 2026-12-09 too, with
 `./run.sh <image> <directory> noacct|acct 60`.
 
+With `75`, `capture.sh` takes only those from 75 on
+(`capture/capture-75.sh`), which it otherwise takes after 60's: of n1,
+which keeps 200 of its 1000 megabytes for the system, and a partition,
+`own`, of its own `SelectTypeParameters`, of three clusters: `CR_CPU`
+and a partition of `CR_Core_Memory`, `CR_CPU_Memory` and one of
+`CR_Core`, and `CR_Core,CR_ONE_TASK_PER_CORE` and one of
+`CR_Core_Memory` (`slurm-75a.conf`, `slurm-75b.conf`,
+`slurm-75c.conf`); its command lines are in `commands-75.txt` and its
+jobs in `JOBS-75.txt`. Those were captured on 2026-12-09 too, with
+`./run.sh <image> <directory> noacct|acct 75`.
+
 ## What they show
 
 - `--nodes=2 --ntasks=1` gets one node: sbatch says it can't run 1
@@ -177,6 +188,16 @@ jobs in `JOBS-60.txt`. Those were captured on 2026-12-09 too, with
   `sbatch` takes the job, which pends for `PartitionNodeLimit` (`64`); of
   `ANY` and `ALL`, both refuse it, `Node count specification invalid`
   (`70`, `73`).
+- A partition's own `SelectTypeParameters` counts only where the
+  cluster's type is of cores or sockets, as Slurm's select plugin takes
+  it (`_setup_cr_type`): a partition of `CR_Core_Memory` of a cluster of
+  `CR_CPU` runs a job of 950 of the 1000 megabytes, 200 of which are kept
+  (`77`), and one of `CR_Core` of a cluster of `CR_CPU_Memory` refuses
+  it (`79`), though `show partition` shows each partition's own (`76`,
+  `78`); one of `CR_Core_Memory` of a cluster of `CR_Core` refuses it,
+  and runs one of 750 (`81`, `82`), and the cluster's other partition
+  runs the 950 (`83`). `show config` shows a type and a flag as
+  `CR_CORE,CR_ONE_TASK_PER_CORE` (`80`).
 
 ## Tokens and munge
 

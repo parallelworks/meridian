@@ -6,6 +6,7 @@
 # came later (capture-17.sh), so that they can be taken alone.
 # capture.sh acct|noacct 21 takes only those from 21 on (capture-21.sh).
 # capture.sh acct|noacct 60 takes only those from 60 on (capture-60.sh).
+# capture.sh acct|noacct 75 takes only those from 75 on (capture-75.sh).
 set -u
 ACCT=$1
 FROM=${2:-}
@@ -231,6 +232,10 @@ if [ "$FROM" = 60 ]; then
   . "$(dirname "$0")/capture-60.sh"
   exit
 fi
+if [ "$FROM" = 75 ]; then
+  . "$(dirname "$0")/capture-75.sh"
+  exit
+fi
 
 # ---- configuration -------------------------------------------------------
 cap 01-sbatch-version 'sbatch --version'
@@ -341,4 +346,5 @@ squeue -t all -o '%i|%T|%r|%j' > /var/log/slurm/final-squeue.txt 2>&1
 . "$(dirname "$0")/capture-17.sh"
 . "$(dirname "$0")/capture-21.sh"
 . "$(dirname "$0")/capture-60.sh"
+. "$(dirname "$0")/capture-75.sh"
 log "done"
