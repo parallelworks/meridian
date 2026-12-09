@@ -40,6 +40,15 @@ func TestProbeEstimate(t *testing.T) {
 			t.Errorf("a job the scheduler would start in %v: %+v, %v, want %v", tc.in, fit, err, tc.want)
 		}
 	}
+	// No estimate, of a job the scheduler would take all the same, as one
+	// whose nodes are drained, would queue.
+	zero := newFake()
+	zero.start = time.Time{}
+	zero.noEstimate = true
+	dz, _ := newDriver(t, zero)
+	if fit, err := dz.Probe(t.Context(), testMember, backend.Demand{}); err != nil || fit.Problem != nil || fit.Availability != backend.WouldQueue {
+		t.Errorf("no estimate: %+v, %v", fit, err)
+	}
 	f := newFake()
 	d, _ := newDriver(t, f)
 	m := &backend.Member{Name: "m", Settings: jsontext.Value(`{"partition":"debug"}`), DefaultTimeoutSeconds: 900}

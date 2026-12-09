@@ -60,17 +60,19 @@ func TestFixtureEstimates(t *testing.T) {
 	}
 }
 
-// TestFixtureTestOnlyRefusals checks sbatch --test-only's refusals, in
-// every release, which are rejections with what the controller said, and
-// those of getopt_long's, of an option a release doesn't have; and that a
-// busy controller's is an error to try again.
+// TestFixtureTestOnlyRefusals checks what sbatch --test-only's refusals
+// are, in every release: a rejection, with what it said, of sbatch's own
+// refusal, of an option, and of the controller's that real sbatch makes of
+// the same job too (permanent); no estimate, of the controller's others,
+// as of more than any node has, the same text as of a drained node's job;
+// and an error to try again of a busy controller's.
 func TestFixtureTestOnlyRefusals(t *testing.T) {
 	t.Parallel()
 	said := map[string]string{
 		"18h-test-only-constraint":          "Invalid feature specification",
-		"18m-test-only-mem-too-big":         "Requested node configuration is not available",
-		"18n-test-only-cpus-too-many":       "Requested node configuration is not available",
-		"18o-test-only-gpus-too-many":       "Requested node configuration is not available",
+		"18m-test-only-mem-too-big":         "",
+		"18n-test-only-cpus-too-many":       "",
+		"18o-test-only-gpus-too-many":       "",
 		"18r-test-only-partition-nosuch":    "Invalid partition name specified (invalid partition specified: nosuch)",
 		"18s-test-only-time-bogus":          "Invalid --time specification",
 		"17c-sbatch-unknown-option":         "unrecognized option '--nosuch=1'",
@@ -89,16 +91,15 @@ func TestFixtureTestOnlyRefusals(t *testing.T) {
 			}
 			_, stderr, code := captured(t, release, name)
 			if code == 0 {
-				// Without accounting, or with only associations enforced,
-				// an account or a QoS that isn't there gets an estimate.
-				if want != "" && (accounting(release) || !strings.Contains(name, "account")) {
-					t.Errorf("%s %s exited 0", release, name)
-				}
 				continue
 			}
 			seen++
-			err := classify(&exitError{command: "sbatch", code: code, stderr: stderr}, false)
-			if r, ok := errors.AsType[*batch.Rejected](err); !ok || r.Said != want {
+			err := estimateRefused(&exitError{command: "sbatch", code: code, stderr: stderr}, false)
+			r, ok := errors.AsType[*batch.Rejected](err)
+			switch {
+			case want == "" && err != nil:
+				t.Errorf("%s %s: %v, want no estimate", release, name, err)
+			case want != "" && (!ok || r.Said != want):
 				t.Errorf("%s %s: %v, want a rejection saying %q", release, name, err, want)
 			}
 		}
@@ -110,13 +111,67 @@ func TestFixtureTestOnlyRefusals(t *testing.T) {
 		"allocation failure: Socket timed out on send/recv operation\n",
 		"allocation failure: Unable to contact slurm controller (connect failure)\n",
 	} {
-		err := classify(&exitError{command: "sbatch", code: 1, stderr: stderr}, false)
+		err := estimateRefused(&exitError{command: "sbatch", code: 1, stderr: stderr}, false)
 		if _, ok := errors.AsType[*batch.Rejected](err); ok || err == nil {
 			t.Errorf("%q: %v, want an error to try again", stderr, err)
 		}
 	}
-	err := classify(&exitError{command: "sbatch", code: 1, stderr: "allocation failure: " + authFailed + "\n"}, true)
+	err := estimateRefused(&exitError{command: "sbatch", code: 1, stderr: "allocation failure: " + authFailed + "\n"}, true)
 	kindtest.Want(t, err, problems.SchedulerTokenRequired)
+}
+
+// TestFixtureTestOnlyPairs checks, of each pair of --test-only and real
+// sbatch of the same job, in every release (testdata's NNa and NNb), that
+// --test-only's refusal is a rejection only where real sbatch refuses the
+// job too, with the same text; and that each of permanent is one such a
+// pair shows, and so are drained, down and reserved nodes, which real
+// sbatch takes.
+func TestFixtureTestOnlyPairs(t *testing.T) {
+	t.Parallel()
+	shown := map[string]bool{}
+	queued := 0
+	for _, release := range releases {
+		names, err := filepath.Glob(filepath.Join("testdata", release, "[2-5][0-9]a-test-only.exit"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range names {
+			n := strings.TrimSuffix(filepath.Base(file), "a-test-only.exit")
+			_, stderr, code := captured(t, release, n+"a-test-only")
+			_, real, realCode := captured(t, release, n+"b-sbatch")
+			if code == 0 {
+				continue
+			}
+			err := estimateRefused(&exitError{command: "sbatch", code: code, stderr: stderr}, false)
+			r, rejected := errors.AsType[*batch.Rejected](err)
+			if !rejected && err != nil {
+				t.Errorf("%s %s: %v", release, n, err)
+				continue
+			}
+			failed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(stderr), "allocation failure: "))
+			switch {
+			case rejected && (realCode == 0 || !strings.Contains(real, "Batch job submission failed: "+r.Said)):
+				t.Errorf("%s %s: --test-only's %q is a rejection, and real sbatch exits %d: %q", release, n, r.Said, realCode, real)
+			case rejected:
+				shown[r.Said] = true
+			case realCode == 0:
+				queued++
+			}
+			if !rejected && slices.Contains(permanent, failed) {
+				t.Errorf("%s %s: %q isn't a rejection", release, n, failed)
+			}
+		}
+	}
+	for _, p := range permanent {
+		if !shown[p] && p != "Invalid partition name specified" {
+			t.Errorf("no pair shows %q", p)
+		}
+	}
+	// Drained (22, 23), down (24) and reserved (25), and 21.08's and
+	// 23.11's more CPUs than a node has (30), in each release.
+	if queued < 4*4+2 {
+		t.Errorf("%d jobs --test-only refused were queued", queued)
+	}
 }
 
 // TestEstimate checks that Estimate runs sbatch --test-only with the
@@ -154,6 +209,14 @@ func TestEstimate(t *testing.T) {
 	_, err = s.Estimate(t.Context(), job)
 	if r, ok := errors.AsType[*batch.Rejected](err); !ok || r.Said != "Invalid account or account/partition combination specified" {
 		t.Errorf("a refusal: %v", err)
+	}
+	drained, err := os.ReadFile("testdata/24.11.5/22a-test-only.stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Update(t, func(st *schedtest.State) { st.TestOnly = schedtest.TestOnly{Stderr: string(drained), Exit: 1} })
+	if got, err := s.Estimate(t.Context(), job); err != nil || !got.IsZero() {
+		t.Errorf("a drained node: %v, %v, want no estimate", got, err)
 	}
 	job.Environ = append(c.Env(nil), "SBATCH_CLUSTERS=other")
 	_, err = s.Estimate(t.Context(), job)

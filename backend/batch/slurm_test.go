@@ -444,6 +444,17 @@ func TestSlurmProbe(t *testing.T) {
 	if got := kindtest.Want(t, fit.Problem, problems.SchedulerRejected); got.Params["reason"] != "Invalid feature specification" {
 		t.Errorf("params %v", got.Params)
 	}
+	// A job of a drained node, which real sbatch takes, would queue
+	// (testdata's 22a and 22b), and the member isn't left out.
+	drained, err := os.ReadFile("../slurm/testdata/23.11.4/22a-test-only.stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Update(t, func(s *schedtest.State) { s.TestOnly = schedtest.TestOnly{Stderr: string(drained), Exit: 1} })
+	cl.advance(30 * time.Second)
+	if fit, err := d.Probe(t.Context(), member, demand); err != nil || fit.Problem != nil || fit.Availability != backend.WouldQueue {
+		t.Errorf("a drained node: %+v, %v", fit, err)
+	}
 	// n1, of 2 CPUs and 4000 megabytes, the fake's.
 	fit, err = d.Probe(t.Context(), member, backend.Demand{Resources: backend.Resources{MilliCPU: 3000}})
 	if err != nil {

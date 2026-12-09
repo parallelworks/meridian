@@ -96,8 +96,10 @@ type Scheduler interface {
 	// again won't change is a *Rejected.
 	Submit(ctx context.Context, job *Job) (string, error)
 	// Estimate says when the scheduler would start job, were Submit to
-	// submit it now, as Submit would, without submitting it. A refusal
-	// that submitting won't change is a *Rejected.
+	// submit it now, as Submit would, without submitting it; or the zero
+	// time where it gives no estimate of a job Submit would have it take,
+	// as one whose nodes are drained. A refusal that Submit would get
+	// too, for the same job, is a *Rejected.
 	Estimate(ctx context.Context, job *Job) (time.Time, error)
 	// Statuses says what the scheduler lists of the jobs ids, on a cluster
 	// that keeps accounting or not: one it no longer lists is missing.
@@ -677,9 +679,10 @@ func (d *Driver) member(ctx context.Context, m *backend.Member) (*Settings, Part
 // job's resources: do, and this machine has an address its workers can
 // reach it at; and how soon the job would start, as the scheduler
 // estimates it: within startsNow, it starts now, and otherwise it would
-// queue. A job the scheduler refuses as it would submit it, as with an
-// account the member can't use, is scheduler_rejected, before anything
-// is submitted. Every Fit says that m is a batch scheduler's member
+// queue, as does a job it gives no estimate of, but would take. A job the
+// scheduler refuses as it would refuse its submission, as of an account
+// the member can't use, is scheduler_rejected, before anything is
+// submitted. Every Fit says that m is a batch scheduler's member
 // (backend.Fit.Batch), on which the coordinator places no job that calls
 // a workflow, whose run it would hold its allocation for. Demand.Parked is
 // ignored: an allocation can't lend what it holds.
@@ -743,7 +746,7 @@ func (d *Driver) probe(ctx context.Context, m *backend.Member, demand backend.De
 		return fitOf(err)
 	}
 	fit.Availability = backend.WouldQueue
-	if start.Sub(d.timing.now()) <= d.timing.startsNow {
+	if !start.IsZero() && start.Sub(d.timing.now()) <= d.timing.startsNow {
 		fit.Availability = backend.StartsNow
 	}
 	return fit, nil

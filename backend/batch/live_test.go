@@ -235,3 +235,50 @@ func TestLiveDirectives(t *testing.T) {
 		}
 	}
 }
+
+// TestLiveProbeUnavailable checks Probe of a job whose node can't take it
+// now, but will: drained, or in a reservation of another user's. sbatch
+// --test-only refuses such a job, as it refuses one no node could ever
+// run (testdata's 22–25), and real sbatch takes it, and holds it: so the
+// member would queue it, and isn't left out, and Place submits the job,
+// which pends.
+func TestLiveProbeUnavailable(t *testing.T) {
+	slurmtest.Required(t)
+	demand := backend.Demand{Resources: backend.Resources{MilliCPU: 1000}, TimeoutSeconds: 60}
+	for _, tc := range []struct {
+		name         string
+		make, remove []string
+	}{
+		{"drained", []string{"update", "NodeName=" + slurmtest.Node, "State=DRAIN", "Reason=test"}, nil},
+		{"reserved", []string{"create", "reservation", "ReservationName=meridian-test", "StartTime=now", "Duration=10", "Nodes=" + slurmtest.Node, "Users=root"}, []string{"delete", "ReservationName=meridian-test"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(func() {
+				if tc.remove != nil {
+					slurmtest.Scontrol(t, tc.remove...)
+				}
+				slurmtest.Resume(t)
+			})
+			// The jobs go first, before the node takes them.
+			slurmtest.CancelJobs(t)
+			slurmtest.Scontrol(t, tc.make...)
+			d := liveDriver(t)
+			fit, err := d.Probe(t.Context(), liveMember(""), demand)
+			if err != nil || fit.Problem != nil || fit.Availability != backend.WouldQueue {
+				t.Fatalf("Probe: %+v, %v", fit, err)
+			}
+			p, err := d.Place(t.Context(), liveMember(""), backend.PlaceRequest{
+				Attempt: "a1", BootstrapToken: "the-token", TimeoutSeconds: 60, Resources: demand.Resources, Coordinator: backend.Endpoint{Address: "/run/c.sock"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, id, _ := strings.Cut(p.ID, "/")
+			slurmtest.WaitState(t, id, time.Minute, "PENDING")
+			time.Sleep(3 * time.Second) //nolint:forbidigo // time for the job to be started, were it to be
+			if state, reason := slurmtest.State(t, id); state != "PENDING" {
+				t.Errorf("the job is %s (%s)", state, reason)
+			}
+		})
+	}
+}

@@ -52,10 +52,11 @@ type fakeScheduler struct {
 	// config is what Config says.
 	config string
 	// start is what Estimate says, an hour after newDriver's clock for
-	// zero, and
+	// zero, or no estimate, the zero time, where noEstimate; and
 	// estimateErr its error; estimated are the jobs it was asked of, and
 	// estimateHold, if not nil, holds each Estimate until it is closed.
 	start        time.Time
+	noEstimate   bool
 	estimateErr  error
 	estimated    []*Job
 	estimateHold chan struct{}
@@ -150,6 +151,9 @@ func (f *fakeScheduler) Estimate(_ context.Context, job *Job) (time.Time, error)
 	defer f.mu.Unlock()
 	if f.estimateErr != nil {
 		return time.Time{}, f.estimateErr
+	}
+	if f.noEstimate {
+		return time.Time{}, nil
 	}
 	if f.start.IsZero() {
 		return time.Unix(1_800_000_000, 0).Add(time.Hour), nil

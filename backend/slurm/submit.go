@@ -69,9 +69,8 @@ var estimatePattern = regexp.MustCompile(`(?m)^sbatch: Job \d+ to start at (\S+)
 // options Submit would give it, its script on standard input, in the
 // environment Submit would submit it in, and SLURM_TIME_FORMAT=%s, so that
 // the time is Unix seconds, as each release prints it (18a), or else in
-// its default form, in the local time (18b). A refusal is classify's, as
-// Submit's: the controller's own, as allocation failure: (18h, 18k, 18m),
-// is a *batch.Rejected, but for what passes.
+// its default form, in the local time (18b). A refusal is
+// estimateRefused's.
 func (s *Scheduler) Estimate(ctx context.Context, job *batch.Job) (time.Time, error) {
 	environ, withheld, err := submitEnviron(job)
 	if err != nil {
@@ -79,12 +78,60 @@ func (s *Scheduler) Estimate(ctx context.Context, job *batch.Job) (time.Time, er
 	}
 	_, stderr, err := s.runBoth(ctx, "sbatch", append([]string{"--test-only"}, submitArgs(job)...), append(environ, "SLURM_TIME_FORMAT=%s"), job.Script)
 	if ee, ok := errors.AsType[*exitError](err); ok {
-		return time.Time{}, classify(ee, withheld)
+		return time.Time{}, estimateRefused(ee, withheld)
 	}
 	if err != nil {
 		return time.Time{}, err
 	}
 	return parseEstimate(stderr)
+}
+
+// permanent are the controller's refusals of --test-only, after
+// "allocation failure: ", that real sbatch makes of the same job too, as
+// "Batch job submission failed: ", in each release that was captured
+// making them (testdata's pairs, NNa and NNb): a constraint no node of
+// the partition has (27), an account the user has no association with,
+// where associations are enforced (23.11.4-accounting/32, 33), a QoS
+// that isn't there, where QoS is (23.11.4-accounting/41), a time limit,
+// or more nodes, than the partition allows, where EnforcePartLimits=ALL
+// (40, 43), and a partition there isn't (18r, 15a).
+//
+// Requested node configuration is not available isn't one: --test-only
+// says it of a job whose nodes are drained, down or reserved, which real
+// sbatch takes, and which pends (22–25), as of one no node could ever run
+// (28–31), which the driver's offers leave out where they can tell.
+var permanent = []string{
+	"Invalid feature specification",
+	"Invalid account or account/partition combination specified",
+	"Invalid qos specification",
+	"Requested time limit is invalid (missing or exceeds some limit)",
+	"More processors requested than permitted",
+	"Invalid partition name specified",
+}
+
+// estimateRefused returns what a failed sbatch --test-only says of its
+// job: classify's error, of what passes, as a busy controller, or of a
+// token sbatch can't do without; a *batch.Rejected only where real sbatch
+// would refuse the job too: sbatch's own refusal, of the options, which
+// it would refuse alike, or the controller's, where it is one of
+// permanent; and otherwise nil, for no estimate, which Estimate gives as
+// the zero time, as of a job whose nodes are drained, which real sbatch
+// takes, and queues.
+func estimateRefused(e *exitError, withheld bool) error {
+	err := classify(e, withheld)
+	if _, ok := errors.AsType[*batch.Rejected](err); !ok {
+		return err
+	}
+	failed := ""
+	for line := range strings.Lines(e.stderr) {
+		if f, ok := strings.CutPrefix(strings.TrimSpace(line), "allocation failure: "); ok {
+			failed = f
+		}
+	}
+	if failed == "" || slices.Contains(permanent, failed) {
+		return err
+	}
+	return nil
 }
 
 // parseEstimate reads sbatch --test-only's estimate, in Unix seconds, or

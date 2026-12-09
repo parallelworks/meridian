@@ -5603,17 +5603,32 @@ the partition allows a job of a node (`MaxCPUsPerNode`,
 `resources_exceed_member`. Of any other member, Slurm is asked when it
 would start the job, as `sbatch --test-only` estimates it, with the
 options and the script the job would be submitted with: a job it would
-start within ten seconds starts now, and any other would queue. A job
-Slurm refuses so, as of a constraint no node has, or, where accounting
-is enforced, of an account the user has no association with, leaves the
-member out (`scheduler_rejected`) before anything is submitted; a
+start within ten seconds starts now, and any other would queue. The ten
+seconds are the controller's clock against the login node's, which
+Slurm's own authentication needs within minutes of each other. A
+refusal leaves the member out (`scheduler_rejected`), before anything is
+submitted, only where `sbatch` would refuse to submit the same job too:
+its own refusal of an option, and those of the controller's that were
+captured refusing both alike: a constraint no node has, an account the
+user has no association with or a QoS that isn't there, where
+accounting enforces them, and a time limit or a node count the
+partition doesn't allow, where it enforces its limits. Any other, as
+`Requested node configuration is not available`, which `--test-only`
+says alike of a job whose nodes are drained, down or reserved, which
+`sbatch` takes and Slurm holds, and of one no node could ever run, is no
+estimate: the member would queue the job, and what no node has is left
+to the offers above, and to `sbatch` itself as the job is placed. A
 controller that is busy, or can't be reached, is a backend that can't
 answer, asked again. An estimate is kept for 30 seconds, by what decides
 it, the member's settings, its directives, the job's resources and its
-walltime, so that the coordinator's second look, as it places the job,
-asks nothing; and what a partition's nodes have, for a minute. The
-estimate is Slurm's at the time: a job it would start now can still
-queue behind one submitted meanwhile, and stays queued.
+walltime as it is asked for, so that the coordinator's second look, as
+it places the job, asks nothing; and what a partition's nodes have, for
+a minute. The estimate is Slurm's, which leaves out the user's own
+limits, of its association and its QoS, as how many CPUs or jobs it may
+have at once: a job it says would start now can pend for one of them,
+or queue behind one submitted meanwhile, and stays queued. Each estimate
+takes a job's ID, as a submission does, and runs the site's
+`job_submit` plugin, as Slurm checks a submission.
 
 **Its workers reach Meridian** on the login node, where the backend
 listens for them as a relay would ([Connections](#connections)): on its
