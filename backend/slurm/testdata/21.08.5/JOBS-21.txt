@@ -1,0 +1,11 @@
+22=3 on debug, 2 minutes
+23=5 --constraint=ib on debug, 2 minutes
+24=7 on debug, 2 minutes
+25=9 on debug, 2 minutes
+26=11 on debug, 2 minutes
+30=19 --ntasks-per-node=1 --cpus-per-task=3 on debug, 2 minutes
+32=23 --account=nosuch on debug, 2 minutes
+34=25 --qos=nosuch on debug, 2 minutes
+35=27 on debug, 20 minutes
+41=3 --qos=nosuch on debug, 2 minutes
+53=5 --mem=700M on debug, 2 minutes

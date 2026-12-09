@@ -28,11 +28,15 @@ const maxWalltime = 366 * 24 * 60 * 60
 // Settings decodes a member's settings: partition, account, qos,
 // reservation and gpu-type, names as Slurm's are; host, a host's name
 // (validHost); nodes, a whole number of at least 1; exclusive, true or
-// false; walltime, a duration as a job's timeout: is written; and relay, a
+// false; walltime, a duration as a job's timeout: is written; relay, a
 // mapping of network, a private network in CIDR notation, and ports, a port
-// or a range of them, as 60001-63000. A key it doesn't take, a value of
-// another type, or one it can't use is member_setting_invalid, of the
-// first such key, as they sort, relay's as relay.network and relay.ports.
+// or a range of them, as 60001-63000; and directives, a list of sbatch's
+// options, each as a command line gives them (directives). A key it
+// doesn't take, a value of another type, or one it can't use is
+// member_setting_invalid, of the first such key, as they sort, relay's as
+// relay.network and relay.ports; and a directive sbatch would read
+// otherwise than as an option a member can give it,
+// scheduler_directive_refused.
 func (*Scheduler) Settings(member string, raw jsontext.Value) (*batch.Settings, error) {
 	s := new(batch.Settings)
 	if len(bytes.TrimSpace(raw)) == 0 || string(bytes.TrimSpace(raw)) == "null" {
@@ -84,6 +88,8 @@ func (*Scheduler) Settings(member string, raw jsontext.Value) (*batch.Settings, 
 			err = walltime(v, &s.WalltimeSeconds, invalid)
 		case "relay":
 			err = relay(v, &s.Relay, invalid)
+		case "directives":
+			s.Directives, err = directives(member, v, invalid)
 		default:
 			err = invalid(key, "unknown")
 		}
@@ -92,6 +98,30 @@ func (*Scheduler) Settings(member string, raw jsontext.Value) (*batch.Settings, 
 		}
 	}
 	return s, nil
+}
+
+// directives decodes a member's directives: a list of at most
+// maxDirectives texts, each sbatch's options as a command line gives
+// them, split on spaces (validDirective), which parseDirective reads; or
+// member_setting_invalid for a list that isn't one, or
+// scheduler_directive_refused for the first directive it refuses.
+func directives(member string, v jsontext.Value, invalid func(key, reason string) error) ([]batch.Directive, error) {
+	var texts []string
+	if err := jsonv2.Unmarshal(v, &texts); err != nil {
+		return nil, invalid("directives", "type")
+	}
+	if len(texts) > maxDirectives || slices.ContainsFunc(texts, func(d string) bool { return !validDirective(d) }) {
+		return nil, invalid("directives", "value")
+	}
+	out := make([]batch.Directive, 0, len(texts))
+	for _, text := range texts {
+		d, err := parseDirective(member, text)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, nil
 }
 
 // walltime decodes a walltime: a number or text, as a job's timeout: is

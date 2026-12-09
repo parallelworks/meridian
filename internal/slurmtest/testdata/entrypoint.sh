@@ -9,7 +9,8 @@
 # TEST_UID and TEST_GID are alice's uid and gid: those of the user who
 # built the tests' binaries, which meridian runs only where they are the
 # user's or root's. With ACCOUNTING=1 the cluster keeps accounting, with
-# slurmdbd and MariaDB.
+# slurmdbd and MariaDB, and enforces it: alice may use the account tests,
+# and not other.
 set -u
 
 STATUS=/run/meridian-slurm
@@ -70,11 +71,21 @@ munge -n | unmunge > /dev/null || fail "munge doesn't work"
   fail "/sys/fs/cgroup isn't writable: run the container with --privileged --cgroupns=private"
 grep -qw memory /sys/fs/cgroup/cgroup.controllers || fail "the container's cgroup has no memory controller"
 mkdir -p /sys/fs/cgroup/init /sys/fs/cgroup/slurmd /sys/fs/cgroup/system.slice || fail "can't make cgroups"
-for _ in 1 2 3; do
+# A process docker exec starts joins the root of the namespace, which
+# then can't give its children controllers (EBUSY), and make test-slurm
+# asks whether the cluster is ready with docker exec as it starts. So the
+# processes are moved, and the controllers enabled, again until the
+# memory controller is, for at most ten seconds.
+for _ in $(seq 50); do
   while read -r p; do echo "$p" > /sys/fs/cgroup/init/cgroup.procs 2> /dev/null; done < /sys/fs/cgroup/cgroup.procs
+  for c in $(cat /sys/fs/cgroup/cgroup.controllers); do
+    grep -qw "$c" /sys/fs/cgroup/cgroup.subtree_control || echo "+$c" > /sys/fs/cgroup/cgroup.subtree_control 2> /dev/null
+  done
+  grep -qw memory /sys/fs/cgroup/cgroup.subtree_control && break
+  sleep 0.2
 done
 for c in $(cat /sys/fs/cgroup/cgroup.controllers); do
-  echo "+$c" > /sys/fs/cgroup/cgroup.subtree_control || log "can't enable the $c controller"
+  grep -qw "$c" /sys/fs/cgroup/cgroup.subtree_control || log "can't enable the $c controller"
 done
 grep -qw memory /sys/fs/cgroup/cgroup.subtree_control || fail "can't enable the memory controller for Slurm's cgroups"
 # Jobs' cgroups are made under system.slice, whose children get the
@@ -175,8 +186,9 @@ EOF
   for _ in $(seq 60); do sacctmgr -n list cluster > /dev/null 2>&1 && break; sleep 1; done
   sacctmgr -i add cluster meridian > /dev/null &&
     sacctmgr -i add account tests Cluster=meridian Description=tests Organization=meridian > /dev/null &&
-    sacctmgr -i add user alice Account=tests > /dev/null ||
-    fail "can't add the cluster, its account and alice to accounting"
+    sacctmgr -i add user alice Account=tests > /dev/null &&
+    sacctmgr -i add account other Cluster=meridian Description=other Organization=meridian > /dev/null ||
+    fail "can't add the cluster, its accounts and alice to accounting"
 fi
 
 # ---- slurmctld and slurmd ---------------------------------------------

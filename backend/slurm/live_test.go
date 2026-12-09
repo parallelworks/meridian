@@ -46,10 +46,10 @@ func TestLiveInfo(t *testing.T) {
 func TestLivePartition(t *testing.T) {
 	slurmtest.Required(t)
 	s := &Scheduler{}
-	debug := batch.Partition{Name: "debug", State: "UP", Up: true, MaxSeconds: 30 * 60}
+	debug := batch.Partition{Name: "debug", State: "UP", Up: true, MaxSeconds: 30 * 60, Nodes: slurmtest.Node}
 	for name, want := range map[string]batch.Partition{
 		"debug": debug, "": debug,
-		"short": {Name: "short", State: "UP", Up: true, MaxSeconds: 60},
+		"short": {Name: "short", State: "UP", Up: true, MaxSeconds: 60, Nodes: slurmtest.Node},
 	} {
 		if p, found, err := s.Partition(t.Context(), name); err != nil || !found || p != want {
 			t.Errorf("Partition(%q) is %+v, %v, %v, want %+v", name, p, found, err, want)
@@ -253,5 +253,47 @@ func TestLiveAccounting(t *testing.T) {
 		if got[id] != st {
 			t.Errorf("Accounting of job %s is %+v, want %+v", id, got[id], st)
 		}
+	}
+}
+
+// TestLiveEstimate checks what Estimate reads of sbatch --test-only on
+// the idle node, a job that starts now, and that sbatch's refusal of a
+// constraint no node has is a rejection; and what Nodes reads of sinfo: n1,
+// of two CPUs, its memory, and no GPUs, and nothing of a partition there
+// isn't.
+func TestLiveEstimate(t *testing.T) {
+	slurmtest.Required(t)
+	slurmtest.CancelJobs(t)
+	s := &Scheduler{}
+	job := &batch.Job{
+		Name: liveName("estimate"), Dir: t.TempDir(), Script: []byte("#!/bin/sh\nexit 0\n"), Environ: os.Environ(),
+		WalltimeSeconds: 90, Resources: backend.Resources{MilliCPU: 1000}, Settings: &batch.Settings{Partition: "debug"}, Cluster: slurmtest.Cluster,
+	}
+	start, err := s.Estimate(t.Context(), job)
+	if err != nil || start.Before(time.Now().Add(-time.Minute)) || start.After(time.Now().Add(10*time.Second)) {
+		t.Errorf("the idle node's estimate: %v, %v", start, err)
+	}
+	job.Settings = &batch.Settings{Partition: "debug", Directives: []batch.Directive{{Text: "-C nosuch", Args: []string{"--constraint=nosuch"}}}}
+	if _, err := s.Estimate(t.Context(), job); err == nil || !strings.Contains(err.Error(), "Invalid feature specification") {
+		t.Errorf("a constraint no node has: %v", err)
+	}
+	if left := slurmtest.Jobs(t); left != "" {
+		t.Errorf("Estimate submitted %s", left)
+	}
+	debug, found, err := s.Partition(t.Context(), "debug")
+	if err != nil || !found || debug.Nodes != slurmtest.Node {
+		t.Fatalf("Partition(debug): %+v, %v, %v", debug, found, err)
+	}
+	nodes, err := s.Nodes(t.Context(), debug)
+	if err != nil || len(nodes) != 1 || nodes[0].CPUs != 2 || !nodes[0].KnownMemory || nodes[0].Memory <= 0 || !nodes[0].KnownGPUs || len(nodes[0].GPUs) != 0 {
+		t.Errorf("Nodes(debug): %+v, %v", nodes, err)
+	}
+	// A node the cluster doesn't have, which scontrol shows nothing of.
+	if nodes, err := s.Nodes(t.Context(), batch.Partition{Name: "nosuch", Nodes: "nosuch"}); err != nil || len(nodes) != 0 {
+		t.Errorf("Nodes(nosuch): %+v, %v", nodes, err)
+	}
+	info, err := s.Info(t.Context())
+	if err != nil || !info.MemoryConsumable {
+		t.Errorf("the cluster, of CR_CPU_Memory, gives jobs memory: %+v, %v", info, err)
 	}
 }

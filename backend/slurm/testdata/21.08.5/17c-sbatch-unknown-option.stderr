@@ -1,0 +1,2 @@
+sbatch: unrecognized option '--nosuch=1'
+Try "sbatch --help" for more information

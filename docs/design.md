@@ -4118,7 +4118,9 @@ When a job is ready, the coordinator places it on one member of its group:
    member declares, isn't built.
 2. **Rank.** The rest are ranked by whether they can start the job now,
    then whether they have capacity for it, then whether it would queue, and
-   in the group's order within each.
+   in the group's order within each. A batch scheduler's member starts it
+   now, or would queue it, as its scheduler estimates when it would start
+   it ([The `slurm` and `pbs` backends](#the-slurm-and-pbs-backends)).
 3. **Record.** The attempt records the member chosen and why each other
    member wasn't. The member is recorded before its backend is asked, so a
    supervisor that ends before it records the placement finds it there; why
@@ -5366,10 +5368,43 @@ network, and `ports`, a port or a range of them
 letters, digits, `_`, `.` and `-`, never a comma or a colon, which would
 make an option of one name a list. A key the backend doesn't take, a
 value of another type, or one it can't use, is `member_setting_invalid`,
-as `groups.yaml` is read, at its line, and again as a job is placed. A
-user's own options (`directives`) aren't taken yet, nor are their
-`sbatch` defaults: Slurm's commands run without `SBATCH_` variables, so a
-site that relies on `SBATCH_ACCOUNT` names the account in `groups.yaml`.
+as `groups.yaml` is read, at its line, and again as a job is placed.
+`directives` are the member's own `sbatch` options, at most 64, each as
+a command line gives it, without `#SBATCH`, as `--constraint=a100` or
+`-C a100`, split on spaces, of no quote, backslash or control character,
+in at most 1 KiB. Each is read as `sbatch`'s getopt_long reads it, by
+`sbatch`'s own options, those of each release from 21.08 to 24.11 as
+Slurm's source has them: a start of an option's name that is no other's,
+a value after `=` or as the next argument, short options, alone or
+several together. Each is given to `sbatch` in its long form, with its
+value after `=`, so that each release reads it as it was read, after the
+options no directive gives, and before those of the member's settings
+and the job's resources, so that where one sets what a directive does,
+Meridian's, which `sbatch` reads last, wins. A directive is refused, as
+`groups.yaml` is read, at its line, and again as a job is placed
+(`scheduler_directive_refused`), where `sbatch` would read it, or what
+comes after it, as its script, or as no option of its own, or as an
+option it can't tell from another; where it gives what Meridian sets or
+relies on: the job's script (`--wrap`, `--bbf`), name,
+output, input, working directory, time limit, signal, requeue, hold,
+array, dependency, cluster, user and group, `--wait`, which keeps
+`sbatch` from returning until the job ends, and `--parsable` and
+`--test-only`; what keeps `sbatch` from submitting, or changes what it
+prints, as `--quiet`, which leaves out the job's ID, and the values that
+print help, as `--gres=help`; the job's
+environment, as `--export`, which, of any value but `ALL`, copies a
+token into it; a container, or a security context; `--extra`, which 21.08 and 22.05 read as
+`--extra-node-info`; and what a setting sets, as `--partition`,
+`--nodes` and `--exclusive`, or `--oversubscribe`, `--core-spec` and
+`--thread-spec`, which make a job exclusive. One that sets a job's
+tasks, the CPUs of a task, or its memory or GPUs, as `--mem=64G`, serves
+the jobs that don't declare it in their `resources:`, and leaves the
+member out for one that does (`scheduler_directive_conflict`); one that
+can only give a job more CPUs, as `--hint=nomultithread`, passes.
+`--nodelist` and `--nodefile` name the nodes, and so how many, where the
+member's `nodes` doesn't say. Users' `sbatch` defaults aren't taken:
+Slurm's commands run without `SBATCH_` variables, so a site that relies
+on `SBATCH_ACCOUNT` names the account in `groups.yaml`.
 
 **Slurm's commands** are found on the `PATH`, and checked as the worker's
 binary is (`scheduler_command_missing`, `scheduler_command_unsafe`). Each
@@ -5559,10 +5594,56 @@ can't be used, whose settings can't, or whose partition isn't there, or
 takes no jobs (`scheduler_partition_unknown`,
 `scheduler_partition_down`), and a member for a job that calls a workflow
 (`scheduler_caller_refused`, [Workflows a step
-calls](#workflows-a-step-calls)). Any other member would queue the job,
-since Slurm decides when it starts, and offers what it declares. Slurm's
-own estimate of when a job would start (`sbatch --test-only`), and the
-partition's limits besides its time, aren't asked yet.
+calls](#workflows-a-step-calls)). A member offers a job, of each node, as
+a job's resources are each node's, what it declares, or else what one
+node of its partition has of all the job asks at once, as `scontrol show
+node` says of the nodes the partition names, a node drained or down
+among them, which comes back: its CPUs but those it keeps for the system
+(`CPUEfctv`, or `CPUSpecList`), its memory, but what it keeps for the
+system (`MemSpecLimit`) where Slurm gives jobs memory, as the cluster's
+`SelectTypeParameters` says, or the partition's own, where the
+cluster's is of cores or sockets, as Slurm only then takes it, and its
+GPUs of the
+member's `gpu-type`, or of any where it names none, but for what the
+partition allows a job of a node (`MaxCPUsPerNode`, `MaxMemPerNode`,
+`MaxMemPerCPU`). A job no node holds is `resources_exceed_member`, of
+what no node has enough of, with the most any has, or else of the first
+of its CPUs, memory and GPUs that a node holding all the rest has any
+of, with the most such a node has. A partition whose nodes can't be read,
+as of a list of them too long to ask about, or that isn't one, or more
+than a command's output is read of, offers what Slurm decides, as one of no nodes does;
+and a FUTURE node, which `scontrol` doesn't show, offers nothing, though
+`sbatch` would queue a job only it could hold. Of any other member, Slurm is asked when it
+would start the job, as `sbatch --test-only` estimates it, with the
+options and the script the job would be submitted with: a job it would
+start within ten seconds starts now, and any other would queue. The ten
+seconds are the controller's clock against the login node's, which
+Slurm's own authentication needs within minutes of each other. A
+refusal leaves the member out (`scheduler_rejected`), before anything is
+submitted, only where `sbatch` would refuse to submit the same job too:
+its own refusal of an option, and those of the controller's that were
+captured refusing both alike: a constraint no node has, an account the
+user has no association with or a QoS that isn't there, where
+accounting enforces them, and what the partition doesn't allow, where
+it enforces its limits: a longer time, or more processors than it has,
+where `EnforcePartLimits` is `ALL`, and more nodes than its `MaxNodes`,
+where it is `ANY` or `ALL`. Any other, as
+`Requested node configuration is not available`, which `--test-only`
+says alike of a job whose nodes are drained, down or reserved, which
+`sbatch` takes and Slurm holds, and of one no node could ever run, is no
+estimate: the member would queue the job, and what no node has is left
+to the offers above, and to `sbatch` itself as the job is placed. A
+controller that is busy, or can't be reached, is a backend that can't
+answer, asked again. An estimate is kept for 30 seconds, by what decides
+it, the member's settings, its directives, the job's resources and its
+walltime as it is asked for, so that the coordinator's second look, as
+it places the job, asks nothing; and what a partition's nodes have, for
+a minute. The estimate is Slurm's, which leaves out the user's own
+limits, of its association and its QoS, as how many CPUs or jobs it may
+have at once: a job it says would start now can pend for one of them,
+or queue behind one submitted meanwhile, and stays queued. Each estimate
+takes a job's ID, as a submission does, and runs the site's
+`job_submit` plugin, as Slurm checks a submission.
 
 **Its workers reach Meridian** on the login node, where the backend
 listens for them as a relay would ([Connections](#connections)): on its

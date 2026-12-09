@@ -323,3 +323,205 @@ func TestSlurmRunaway(t *testing.T) {
 	}
 	kindtest.Want(t, st.Problem, problems.SchedulerJobVanished)
 }
+
+// TestSlurmDirectives checks a member's directives: each refused at Probe
+// and Place, as its settings are, where sbatch would read it otherwise
+// than as an option a member gives; one that sets a resource a job's
+// resources: declares, scheduler_directive_conflict at Probe and at Place,
+// of the first such directive, and none for a job that doesn't declare
+// it; and those that pass reach sbatch before the driver's own options.
+func TestSlurmDirectives(t *testing.T) {
+	t.Parallel()
+	d, c, _ := slurmDriver(t)
+	refused := &backend.Member{Name: "m", Backend: "slurm", Settings: jsontext.Value(`{"partition":"debug","directives":["--output=/tmp/x"]}`)}
+	fit, err := d.Probe(t.Context(), refused, backend.Demand{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kindtest.Want(t, fit.Problem, problems.SchedulerDirectiveRefused); got.Params["option"] != "--output" || got.Params["reason"] != "meridian" {
+		t.Errorf("the refused directive's params are %v", got.Params)
+	}
+	_, err = d.Place(t.Context(), refused, backend.PlaceRequest{Attempt: "a0", BootstrapToken: "t"})
+	kindtest.Want(t, err, problems.SchedulerDirectiveRefused)
+
+	c.Update(t, func(s *schedtest.State) {
+		s.Partitions[0].Nodes = []schedtest.Node{{Name: "n1", CPUs: "2", Memory: "4000", Gres: "gpu:4"}}
+	})
+	m := &backend.Member{Name: "m", Backend: "slurm", Settings: jsontext.Value(`{"partition":"debug","directives":["-C a100","--mem=64G","--gres=gpu:2 -c2"]}`)}
+	for _, tc := range []struct {
+		asks      backend.Resources
+		directive string
+		resource  string
+	}{
+		{backend.Resources{Memory: 1 << 30}, "--mem=64G", "memory"},
+		{backend.Resources{GPU: 1}, "--gres=gpu:2 -c2", "gpu"},
+		{backend.Resources{MilliCPU: 1000}, "--gres=gpu:2 -c2", "cpu"},
+		{backend.Resources{MilliCPU: 1000, Memory: 1 << 30}, "--mem=64G", "memory"},
+	} {
+		fit, err := d.Probe(t.Context(), m, backend.Demand{Resources: tc.asks})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := kindtest.Want(t, fit.Problem, problems.SchedulerDirectiveConflict); got.Params["directive"] != tc.directive || got.Params["resource"] != tc.resource || got.Params["member"] != "m" {
+			t.Errorf("%+v: params %v", tc.asks, got.Params)
+		}
+		_, err = d.Place(t.Context(), m, backend.PlaceRequest{Attempt: "a0", BootstrapToken: "t", Resources: tc.asks})
+		kindtest.Want(t, err, problems.SchedulerDirectiveConflict)
+	}
+	// sbatch --version, as Info asks it, and --test-only, as Probe asks
+	// it, and no job.
+	submitted := func() [][]string {
+		return slices.DeleteFunc(c.Calls(t, "sbatch"), func(args []string) bool { return args[0] == "--version" || args[0] == "--test-only" })
+	}
+	if got := submitted(); len(got) != 0 {
+		t.Errorf("sbatch submitted %q", got)
+	}
+	fit, err = d.Probe(t.Context(), m, backend.Demand{})
+	if err != nil || fit.Problem != nil {
+		t.Fatalf("a job that declares none of the resources: %+v, %v", fit, err)
+	}
+	if _, err := d.Place(t.Context(), m, backend.PlaceRequest{Attempt: "a1", BootstrapToken: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(d.Dir, "a1", "1")
+	want := []string{
+		"--parsable", "--no-requeue", "--export=ALL", "--job-name=meridian-a1-1", "--output=" + sub + "/out", "--chdir=" + sub,
+		"--constraint=a100", "--mem=64G", "--gres=gpu:2", "--cpus-per-task=2", "--partition=debug",
+	}
+	if got := submitted(); len(got) != 1 || !slices.Equal(got[0], want) {
+		t.Errorf("sbatch's arguments are %q, want %q", got, want)
+	}
+}
+
+// TestSlurmProbe checks Probe on a Slurm cluster: it asks sbatch
+// --test-only, with the options Place would give the job, but in the
+// driver's directory, and says the job starts now, as the cluster
+// estimates, or would queue, once its estimate is past; asks again only
+// once the estimate is 30 seconds old; leaves out a member whose job
+// sbatch refuses, with what it said (testdata's 18h), and one whose job
+// asks for more than its partition's nodes have, as sinfo says them.
+func TestSlurmProbe(t *testing.T) {
+	t.Parallel()
+	d, c, cl := slurmDriver(t)
+	demand := backend.Demand{Resources: backend.Resources{MilliCPU: 2000}, TimeoutSeconds: 600}
+	for range 2 {
+		fit, err := d.Probe(t.Context(), member, demand)
+		if err != nil || fit.Problem != nil || fit.Availability != backend.StartsNow {
+			t.Fatalf("an idle cluster: %+v, %v", fit, err)
+		}
+	}
+	want := []string{
+		"--test-only", "--parsable", "--no-requeue", "--export=ALL", "--job-name=meridian-estimate", "--output=" + d.Dir + "/out", "--chdir=" + d.Dir,
+		"--partition=debug", "--time=15", "--ntasks-per-node=1", "--cpus-per-task=2",
+	}
+	estimates := func() [][]string {
+		return slices.DeleteFunc(c.Calls(t, "sbatch"), func(args []string) bool { return args[0] != "--test-only" })
+	}
+	if got := estimates(); len(got) != 1 || !slices.Equal(got[0], want) {
+		t.Errorf("sbatch --test-only's arguments are %q, want %q", got, want)
+	}
+	if got := c.TimeFormats(t, "sbatch"); !slices.Contains(got, "%s") {
+		t.Errorf("sbatch ran with SLURM_TIME_FORMAT %q", got)
+	}
+	c.Update(t, func(s *schedtest.State) { s.TestOnly.Start = time.Now().Add(time.Hour) })
+	cl.advance(30 * time.Second)
+	if fit, err := d.Probe(t.Context(), member, demand); err != nil || fit.Availability != backend.WouldQueue {
+		t.Errorf("a busy cluster: %+v, %v", fit, err)
+	}
+	if got := estimates(); len(got) != 2 {
+		t.Errorf("sbatch --test-only was asked %d times", len(got))
+	}
+	refused, err := os.ReadFile("../slurm/testdata/24.11.5/18h-test-only-constraint.stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Update(t, func(s *schedtest.State) { s.TestOnly = schedtest.TestOnly{Stderr: string(refused), Exit: 1} })
+	cl.advance(30 * time.Second)
+	fit, err := d.Probe(t.Context(), member, demand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kindtest.Want(t, fit.Problem, problems.SchedulerRejected); got.Params["reason"] != "Invalid feature specification" {
+		t.Errorf("params %v", got.Params)
+	}
+	// A job of a drained node, which real sbatch takes, would queue
+	// (testdata's 22a and 22b), and the member isn't left out.
+	drained, err := os.ReadFile("../slurm/testdata/23.11.4/22a-test-only.stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Update(t, func(s *schedtest.State) { s.TestOnly = schedtest.TestOnly{Stderr: string(drained), Exit: 1} })
+	cl.advance(30 * time.Second)
+	if fit, err := d.Probe(t.Context(), member, demand); err != nil || fit.Problem != nil || fit.Availability != backend.WouldQueue {
+		t.Errorf("a drained node: %+v, %v", fit, err)
+	}
+	// n1, of 2 CPUs and 4000 megabytes, the fake's.
+	fit, err = d.Probe(t.Context(), member, backend.Demand{Resources: backend.Resources{MilliCPU: 3000}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kindtest.Want(t, fit.Problem, problems.ResourcesExceedMember); got.Params["offers"] != int64(2000) {
+		t.Errorf("params %v", got.Params)
+	}
+	nodes := 0
+	for _, args := range c.Calls(t, "scontrol") {
+		if slices.Equal(args, []string{"--all", "--oneliner", "show", "node", "n1"}) {
+			nodes++
+		}
+	}
+	if nodes != 1 {
+		t.Errorf("scontrol show node was asked %d times", nodes)
+	}
+	// A job fits a node that has all it asks, but for what the node keeps
+	// for the system, where the cluster gives jobs memory, as the fake's
+	// does.
+	d, _, _ = slurmDriver(t, func(s *schedtest.State) {
+		s.Partitions[0].Nodes = []schedtest.Node{
+			{Name: "n1", CPUs: "8", CPUEfctv: "6", Memory: "1000"},
+			{Name: "n2", CPUs: "2", Memory: "64000", MemSpecLimit: "4000"},
+		}
+	})
+	for _, tc := range []struct {
+		cr, part string
+		asks     backend.Resources
+		resource string
+		offers   int64
+	}{
+		{asks: backend.Resources{MilliCPU: 6000, Memory: 1000 << 20}},
+		{asks: backend.Resources{MilliCPU: 2000, Memory: 60000 << 20}},
+		{asks: backend.Resources{MilliCPU: 7000}, resource: "cpu", offers: 6000},
+		{asks: backend.Resources{Memory: 60001 << 20}, resource: "memory", offers: 60000 << 20},
+		{asks: backend.Resources{MilliCPU: 3000, Memory: 2000 << 20}, resource: "cpu", offers: 2000},
+		{cr: "CR_CPU", asks: backend.Resources{Memory: 64000 << 20}},
+		{cr: "CR_CPU", asks: backend.Resources{Memory: 64001 << 20}, resource: "memory", offers: 64000 << 20},
+		// A partition's own, which says otherwise than the cluster's, counts
+		// only where the cluster's is of cores or sockets (testdata's 69,
+		// 77, 79, 81).
+		{cr: "CR_CORE_MEMORY", part: "CR_CORE", asks: backend.Resources{Memory: 64000 << 20}},
+		{cr: "CR_CORE", part: "CR_CORE_MEMORY", asks: backend.Resources{Memory: 60001 << 20}, resource: "memory", offers: 60000 << 20},
+		{cr: "CR_CORE,CR_ONE_TASK_PER_CORE", asks: backend.Resources{Memory: 64000 << 20}},
+		{part: "CR_CORE", asks: backend.Resources{Memory: 60001 << 20}, resource: "memory", offers: 60000 << 20},
+		{cr: "CR_CPU", part: "CR_CORE_MEMORY", asks: backend.Resources{Memory: 64000 << 20}},
+	} {
+		if tc.cr != "" || tc.part != "" {
+			// Where it doesn't, as of CR_CPU, a node's memory kept for the
+			// system isn't kept from its jobs (testdata's 63).
+			d, _, _ = slurmDriver(t, func(s *schedtest.State) {
+				s.SelectTypeParameters = tc.cr
+				s.Partitions[0].SelectTypeParameters = tc.part
+				s.Partitions[0].Nodes = []schedtest.Node{{Name: "n2", CPUs: "2", Memory: "64000", MemSpecLimit: "4000"}}
+			})
+		}
+		fit, err := d.Probe(t.Context(), member, backend.Demand{Resources: tc.asks})
+		switch {
+		case err != nil:
+			t.Fatal(err)
+		case tc.resource == "" && fit.Problem != nil:
+			t.Errorf("%+v: %v", tc.asks, fit.Problem)
+		case tc.resource != "":
+			if got := kindtest.Want(t, fit.Problem, problems.ResourcesExceedMember); got.Params["resource"] != tc.resource || got.Params["offers"] != tc.offers {
+				t.Errorf("%+v: params %v", tc.asks, got.Params)
+			}
+		}
+	}
+}

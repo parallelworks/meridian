@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -405,8 +406,9 @@ func (f configFile) member(group string, i int, n *yaml.Node) (backend.Member, e
 // backendSettings checks the settings of m, which n holds, under the key
 // settings holds, or none, through m's backend, as its driver decodes
 // them: a slurm member's (slurm.Scheduler.Settings). One it can't use is
-// member_setting_invalid, at the key it names, or else at the settings.
-// The others' backends check theirs as they place a job.
+// member_setting_invalid, at the key it names, or else at the settings;
+// and a directive it refuses, scheduler_directive_refused, at the
+// directive. The others' backends check theirs as they place a job.
 func (f configFile) backendSettings(m *backend.Member, n, settings *yaml.Node) error {
 	if m.Backend != "slurm" {
 		return nil
@@ -417,10 +419,43 @@ func (f configFile) backendSettings(m *backend.Member, n, settings *yaml.Node) e
 		return err
 	}
 	at := cmp.Or(settings, n)
+	if p.Code == problems.SchedulerDirectiveRefused.Code() {
+		if settings != nil {
+			at = directiveNode(m.Name, settings)
+		}
+		return f.problem(problems.SchedulerDirectiveRefused, at, maps.Clone(p.Params))
+	}
 	if key, _ := p.Params["key"].(string); settings != nil {
 		at = settingNode(settings, strings.Split(key, "."))
 	}
 	return f.problem(problems.MemberSettingInvalid, at, maps.Clone(p.Params))
+}
+
+// directiveNode returns the first of the directives of the settings n,
+// of the member named member, that its backend refuses, read alone, as
+// the problem says only the start of a long one; or else the directives'
+// key, or n.
+func directiveNode(member string, n *yaml.Node) *yaml.Node {
+	key := settingNode(n, []string{"directives"})
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i] != key {
+			continue
+		}
+		if list := deref(n.Content[i+1]); list.Kind == yaml.SequenceNode {
+			for _, item := range list.Content {
+				item = deref(item)
+				one, err := jsonv2.Marshal(map[string][]string{"directives": {item.Value}})
+				if err != nil {
+					continue
+				}
+				_, err = new(slurm.Scheduler).Settings(member, one)
+				if p, ok := errors.AsType[*problem.Problem](err); ok && p.Code == problems.SchedulerDirectiveRefused.Code() {
+					return item
+				}
+			}
+		}
+	}
+	return key
 }
 
 // settingNode returns the key of the setting path names, as relay.ports is

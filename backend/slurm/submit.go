@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/parallelworks/meridian/backend/batch"
 	"github.com/parallelworks/meridian/problems"
@@ -28,12 +29,10 @@ import (
 // submitting is scheduler_token_required, rather than the token stored in
 // a job.
 func (s *Scheduler) Submit(ctx context.Context, job *batch.Job) (string, error) {
-	if err := otherCluster(job.Environ, job.Cluster); err != nil {
+	environ, withheld, err := submitEnviron(job)
+	if err != nil {
 		return "", err
 	}
-	environ := commandEnviron(job.Environ)
-	withheld := getenv(environ, "SLURM_JWT") != ""
-	environ = slices.DeleteFunc(environ, func(kv string) bool { return strings.HasPrefix(kv, "SLURM_JWT=") })
 	out, err := s.run(ctx, "sbatch", submitArgs(job), environ, job.Script)
 	if ee, ok := errors.AsType[*exitError](err); ok {
 		return "", classify(ee, withheld)
@@ -48,7 +47,117 @@ func (s *Scheduler) Submit(ctx context.Context, job *batch.Job) (string, error) 
 	return id, nil
 }
 
-// submitArgs returns sbatch's arguments for job.
+// submitEnviron returns the environment sbatch submits job in, its own
+// but what changes what sbatch does, and SLURM_JWT, and whether a token
+// was withheld; or scheduler_cluster_variable where its environment would
+// send it to another cluster than job's.
+func submitEnviron(job *batch.Job) ([]string, bool, error) {
+	if err := otherCluster(job.Environ, job.Cluster); err != nil {
+		return nil, false, err
+	}
+	environ := commandEnviron(job.Environ)
+	withheld := getenv(environ, "SLURM_JWT") != ""
+	environ = slices.DeleteFunc(environ, func(kv string) bool { return strings.HasPrefix(kv, "SLURM_JWT=") })
+	return environ, withheld, nil
+}
+
+// estimatePattern is sbatch --test-only's estimate, on its standard error,
+// in every release (testdata's 18a–18w): the time it would start the job.
+var estimatePattern = regexp.MustCompile(`(?m)^sbatch: Job \d+ to start at (\S+) using `)
+
+// Estimate asks sbatch --test-only when Slurm would start job: with the
+// options Submit would give it, its script on standard input, in the
+// environment Submit would submit it in, and SLURM_TIME_FORMAT=%s, so that
+// the time is Unix seconds, as each release prints it (18a), or else in
+// its default form, in the local time (18b). A refusal is
+// estimateRefused's.
+func (s *Scheduler) Estimate(ctx context.Context, job *batch.Job) (time.Time, error) {
+	environ, withheld, err := submitEnviron(job)
+	if err != nil {
+		return time.Time{}, err
+	}
+	_, stderr, err := s.runBoth(ctx, "sbatch", append([]string{"--test-only"}, submitArgs(job)...), append(environ, "SLURM_TIME_FORMAT=%s"), job.Script)
+	if ee, ok := errors.AsType[*exitError](err); ok {
+		return time.Time{}, estimateRefused(ee, withheld)
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	return parseEstimate(stderr)
+}
+
+// permanent are the controller's refusals of --test-only, after
+// "allocation failure: ", that real sbatch makes of the same job too, as
+// "Batch job submission failed: ", in each release that was captured
+// making them (testdata's pairs, NNa and NNb): a constraint no node of
+// the partition has (27), an account the user has no association with,
+// where associations are enforced (23.11.4-accounting/32, 33), a QoS
+// that isn't there, where QoS is (23.11.4-accounting/41), a time limit,
+// or more nodes, than the partition allows, where EnforcePartLimits=ALL
+// (40, 43), more nodes than its MaxNodes, where EnforcePartLimits is ANY
+// or ALL (70, 73), and a partition there isn't (18r, 15a).
+//
+// Requested node configuration is not available isn't one: --test-only
+// says it of a job whose nodes are drained, down or reserved, which real
+// sbatch takes, and which pends (22–25), as of one no node could ever run
+// (28–31), which the driver's offers leave out where they can tell.
+var permanent = []string{
+	"Invalid feature specification",
+	"Invalid account or account/partition combination specified",
+	"Invalid qos specification",
+	"Requested time limit is invalid (missing or exceeds some limit)",
+	"More processors requested than permitted",
+	"Node count specification invalid",
+	"Invalid partition name specified",
+}
+
+// estimateRefused returns what a failed sbatch --test-only says of its
+// job: classify's error, of what passes, as a busy controller, or of a
+// token sbatch can't do without; a *batch.Rejected only where real sbatch
+// would refuse the job too: sbatch's own refusal, of the options, which
+// it would refuse alike, or the controller's, where it is one of
+// permanent; and otherwise nil, for no estimate, which Estimate gives as
+// the zero time, as of a job whose nodes are drained, which real sbatch
+// takes, and queues.
+func estimateRefused(e *exitError, withheld bool) error {
+	err := classify(e, withheld)
+	if _, ok := errors.AsType[*batch.Rejected](err); !ok {
+		return err
+	}
+	failed := ""
+	for line := range strings.Lines(e.stderr) {
+		if f, ok := strings.CutPrefix(strings.TrimSpace(line), "allocation failure: "); ok {
+			failed = f
+		}
+	}
+	if failed == "" || slices.Contains(permanent, failed) {
+		return err
+	}
+	return nil
+}
+
+// parseEstimate reads sbatch --test-only's estimate, in Unix seconds, or
+// as Slurm's default time format gives it, in the local time.
+func parseEstimate(stderr string) (time.Time, error) {
+	m := estimatePattern.FindStringSubmatch(stderr)
+	if m == nil {
+		return time.Time{}, fmt.Errorf("slurm: sbatch --test-only said %q, without when the job would start", batch.Said(stderr))
+	}
+	if t, ok := epoch(m[1]); ok {
+		return t, nil
+	}
+	t, err := time.ParseInLocation("2006-01-02T15:04:05", m[1], time.Local)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("slurm: sbatch --test-only said the job would start at %q, which can't be read", batch.Said(m[1]))
+	}
+	return t, nil
+}
+
+// submitArgs returns sbatch's arguments for job: the member's directives
+// after the options no directive gives, and before those of its settings
+// and the job's resources, so that where a directive sets what one of
+// them does, the driver's, which sbatch reads last, wins (testdata's
+// 19c–19j).
 func submitArgs(job *batch.Job) []string {
 	args := []string{
 		"--parsable", "--no-requeue", "--export=ALL", "--job-name=" + job.Name,
@@ -56,6 +165,9 @@ func submitArgs(job *batch.Job) []string {
 		"--output=" + strings.ReplaceAll(filepath.Join(job.Dir, batch.OutFile), "%", "%%"), "--chdir=" + job.Dir,
 	}
 	set := job.Settings
+	for _, d := range set.Directives {
+		args = append(args, d.Args...)
+	}
 	for _, o := range []struct{ name, value string }{
 		{"partition", set.Partition}, {"account", set.Account}, {"qos", set.QOS}, {"reservation", set.Reservation},
 	} {
@@ -135,6 +247,10 @@ const policy = "Job violates accounting/QOS policy"
 // mention one.
 var submitLimitPattern = regexp.MustCompile(`^(Assoc|QOS)\w*SubmitJob\w*Limit$`)
 
+// getoptPattern is a refusal of getopt_long's, of an option sbatch doesn't
+// have, can't tell, or takes a value of otherwise (testdata's 17c–17e).
+var getoptPattern = regexp.MustCompile(`^sbatch: (unrecognized option|invalid option|option .* (is ambiguous|requires an argument|doesn't allow an argument))`)
+
 // classify returns the error of a failed sbatch, whose environment had a
 // token withheld or not: scheduler_token_required where the token was,
 // and sbatch couldn't authenticate without it; a *batch.Rejected with what
@@ -149,6 +265,17 @@ func classify(e *exitError, withheld bool) error {
 	submitLimit := false
 	for line := range strings.Lines(e.stderr) {
 		line = strings.TrimSpace(line)
+		// --test-only's refusal, which says what the controller said, as
+		// "Batch job submission failed: " does of a submission's (18h).
+		if f, ok := strings.CutPrefix(line, "allocation failure: "); ok {
+			failed = f
+			continue
+		}
+		// getopt_long's own, of an option a release doesn't have (17c–17e).
+		if getoptPattern.MatchString(line) {
+			said = append(said, strings.TrimPrefix(line, "sbatch: "))
+			continue
+		}
 		rest, ok := strings.CutPrefix(line, "sbatch: error: ")
 		if !ok {
 			continue

@@ -1,0 +1,2 @@
+sbatch: option '--hold' doesn't allow an argument
+Try "sbatch --help" for more information

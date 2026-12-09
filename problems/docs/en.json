@@ -2706,7 +2706,7 @@
     ]
   },
   "scheduler_rejected": {
-    "why": "The scheduler refused to take the job, and said why: as an account or a QoS the member can't use, a partition the account can't use, more nodes, memory or GPUs than any node has, or a time limit the partition doesn't allow. Submitting it again wouldn't change that. The job fails before its first step, and is placed again, on another member of its group if there is one.",
+    "why": "The scheduler refused to take the job, and said why: as an account or a QoS the member can't use, a partition the account can't use, a constraint no node has, more nodes, memory or GPUs than any node has, or a time limit the partition doesn't allow. It refuses the job so until the cluster, or the member's settings, change. As the job is placed, the scheduler is first asked when it would start it (sbatch --test-only): where it refuses it there with one of the refusals that real sbatch makes of the same job too, as of a constraint no node has, or of an account the user has no association with where accounting is enforced, the member is left out for the job before anything is submitted. Any other refusal there, as Requested node configuration is not available, which Slurm says alike of a job whose nodes are drained, down or reserved, which it would take and hold, and of one no node can run, leaves the member in: it would queue the job. Where sbatch refuses the job as it is submitted, the job fails before its first step, and is placed again, on another member of its group if there is one.",
     "fix": [
       "Change the member's settings, or the job's resources:, as what the scheduler said needs."
     ]
@@ -2757,8 +2757,21 @@
       "Run Meridian where the scheduler's commands reach the cluster the job was submitted to, as with the SLURM_CONF it ran with."
     ]
   },
+  "scheduler_directive_refused": {
+    "why": "A member of the slurm backend can give sbatch options of its own, in groups.yaml's directives: each one option, as a command line takes it, without #SBATCH, as --constraint=a100 or -C a100. Meridian reads each as sbatch does, the start of an option's name among them, and gives sbatch each in its long form, before its own options. It refuses an option sbatch doesn't have, or that it can't tell from another; an argument that isn't an option, which sbatch would take for the job's script; and an option Meridian sets itself, or that would break how it runs a job: the job's name, its output, its working directory, its time limit, an array, a dependency, a requeue, a hold, a signal, the environment the job gets, which any --export but ALL fills with sbatch's own, a token among it, and --get-user-env with the login environment, the user or the container it runs as, a script other than Meridian's, as --wrap and --bbf give, and an option that keeps sbatch from submitting the job, or changes what it prints. The partition, the account, the QoS, the reservation, how many nodes, and whole nodes, which --core-spec and --thread-spec ask for too, are the member's settings, which Meridian gives sbatch after the directives. A directive is refused as groups.yaml is read, at its line, and again as a job is placed, rather than ignored, so that a job is never submitted other than as the member says.",
+    "fix": [
+      "Correct the directive in groups.yaml as the message says, or set what it would with the member's setting the message names.",
+      "sbatch --help lists sbatch's options."
+    ]
+  },
+  "scheduler_directive_conflict": {
+    "why": "A member's directive that sets a job's CPUs, memory or GPUs, as --mem=64G or --gres=gpu:2, serves the jobs that don't declare that resource in their resources:. A job that does would ask for it twice, and Meridian's own option, which sbatch reads last, would win over what the member says, so placement leaves the member out for that job, and places it on another member of its group if one can take it. The directives that set CPUs are those that set a node's tasks or a task's CPUs, as Meridian does for a job's cpu, --ntasks, --ntasks-per-node, --tasks-per-node, --cpus-per-task, --ntasks-per-gpu, --ntasks-per-tres and --tres-per-task, --cpus-per-gpu, which sbatch won't take beside --cpus-per-task, and --overcommit, which can give a job fewer CPUs; those that only choose nodes, or can give a job only more CPUs, as --hint, --threads-per-core or --mincpus, pass; memory, --mem, --mem-per-cpu and --mem-per-gpu; and GPUs, --gres, whose last value replaces the others, those whose names start --gpus, --ntasks-per-gpu, --ntasks-per-tres and --tres-per-task.",
+    "fix": [
+      "Leave the resource out of the job's resources:, so that the directive sets it, or run the job in a group with a member whose directives don't set it."
+    ]
+  },
   "scheduler_command_missing": {
-    "why": "Meridian submits, checks and cancels a member's jobs with the scheduler's own commands on the login node: sbatch, squeue, scancel and scontrol, and sacct where the cluster keeps accounting. It runs each by its absolute path, as the PATH it runs with finds it, and this one isn't there. A session that isn't a login shell, as one a service starts, may lack what a cluster's startup files, or its modules, add to the PATH.",
+    "why": "Meridian places, submits, checks and cancels a member's jobs with the scheduler's own commands on the login node: sbatch, squeue, scancel and scontrol, and sacct where the cluster keeps accounting. It runs each by its absolute path, as the PATH it runs with finds it, and this one isn't there. A session that isn't a login shell, as one a service starts, may lack what a cluster's startup files, or its modules, add to the PATH.",
     "fix": [
       "Run Meridian where the PATH has the scheduler's commands: after the cluster's startup files have run, or after module load slurm."
     ]

@@ -3140,7 +3140,7 @@
   },
   "scheduler_rejected": {
     "title": "调度器拒绝的作业",
-    "why": "调度器拒绝接受该作业，并说明了原因：例如成员不能使用的账户或 QoS、该账户不能使用的分区、比任何节点都多的节点数、内存或 GPU，或分区不允许的时间限制。重新提交也不会改变这一点。作业在其第一个步骤之前失败，并被重新放置；如果其组中还有其他成员，则放置到那里。",
+    "why": "调度器拒绝接受作业，并说明了原因：例如成员无法使用的账户或 QoS、账户无法使用的分区、没有任何节点具备的约束、多于任何节点所有的节点数、内存或 GPU，或者分区不允许的时间限制。在集群或成员的设置改变之前，调度器会一直这样拒绝该作业。放置作业时，会先询问调度器何时会启动它（sbatch --test-only）：如果在那里它以真实的 sbatch 对同一作业也会给出的某种拒绝来拒绝，例如没有任何节点具备的约束，或在强制记账时用户没有关联的账户，那么在提交任何内容之前，就会为该作业排除这个成员。那里的其他拒绝，例如 Requested node configuration is not available——Slurm 对节点已排空、宕机或被预留、它会接受并保留的作业，和对任何节点都无法运行的作业，都会这样说——不会排除该成员：它会把作业排队。如果 sbatch 在提交时拒绝作业，作业会在第一步之前失败，并再次放置，组内有其他成员时放到那里。",
     "fix": [
       "按调度器所说，修改成员的设置或作业的 resources:。"
     ]
@@ -3198,9 +3198,24 @@
       "在调度器命令能连接到作业被提交到的集群的地方运行 Meridian，例如使用提交作业时的 SLURM_CONF。"
     ]
   },
+  "scheduler_directive_refused": {
+    "title": "Meridian 不传给调度器的指令",
+    "why": "slurm 后端的成员可以在 groups.yaml 的 directives 中给 sbatch 自己的选项：每条是一个选项，按命令行的写法、不带 #SBATCH 书写，如 --constraint=a100 或 -C a100。Meridian 像 sbatch 那样读取每一条，包括只写出选项名开头的写法，并以长格式、在它自己的选项之前传给 sbatch。它会拒绝 sbatch 没有的选项、无法与其他选项区分的选项、sbatch 会当作作业脚本的非选项参数，以及 Meridian 自己设置的、或会破坏它运行作业方式的选项：作业的名称、输出、工作目录、时间限制、作业数组、依赖、重新排队、挂起、信号、作业的环境（除 ALL 以外的任何 --export 都会把 sbatch 自己的环境连同令牌放进去，--get-user-env 会放入登录环境）、运行作业所用的用户或容器、不是 Meridian 的脚本（如 --wrap 和 --bbf 给出的），以及会让 sbatch 不提交作业或改变其输出的选项。分区、账户、QoS、预留、节点数，以及 --core-spec 和 --thread-spec 也会要求的独占整个节点，是成员的设置，Meridian 会在指令之后把它们传给 sbatch。指令不会被忽略，而是在读取 groups.yaml 时在其所在行被拒绝，并在放置作业时再次被拒绝，这样作业就绝不会以与成员所述不同的方式提交。",
+    "fix": [
+      "按消息所说更正 groups.yaml 中的指令，或者用消息指出的成员设置来设置它要设置的内容。",
+      "sbatch --help 会列出 sbatch 的选项。"
+    ]
+  },
+  "scheduler_directive_conflict": {
+    "title": "设置了作业 resources: 所设置内容的指令",
+    "why": "成员的指令如果设置作业的 CPU、内存或 GPU，如 --mem=64G 或 --gres=gpu:2，就是为在 resources: 中不声明该资源的作业准备的。声明了它的作业会把它请求两次，而 sbatch 最后读取的 Meridian 自己的选项会压过成员所述，因此放置时会为这个作业排除该成员，并在组内有其他成员能接受时把它放到那里。设置 CPU 的指令是设置节点的任务数或任务的 CPU 数的指令（Meridian 为作业的 cpu 也设置这些）：--ntasks、--ntasks-per-node、--tasks-per-node、--cpus-per-task、--ntasks-per-gpu、--ntasks-per-tres 和 --tres-per-task，sbatch 不接受与 --cpus-per-task 同用的 --cpus-per-gpu，以及可能让作业得到更少 CPU 的 --overcommit；只选择节点、或只会让作业得到更多 CPU 的指令，如 --hint、--threads-per-core 或 --mincpus，会通过；设置内存的是 --mem、--mem-per-cpu 和 --mem-per-gpu；设置 GPU 的是最后一个值会替换其他值的 --gres、以 --gpus 开头的选项、--ntasks-per-gpu、--ntasks-per-tres 和 --tres-per-task。",
+    "fix": [
+      "从作业的 resources: 中去掉该资源，让指令来设置它，或者在一个其成员的指令不设置它的组中运行作业。"
+    ]
+  },
   "scheduler_command_missing": {
     "title": "找不到的调度器命令",
-    "why": "Meridian 在登录节点上用调度器自己的命令提交、检查和取消成员的作业：sbatch、squeue、scancel 和 scontrol，以及集群记录记账信息时的 sacct。它按运行时所用 PATH 找到的绝对路径运行每个命令，而这个命令不在其中。不是登录 shell 的会话（例如由服务启动的会话）可能缺少集群的启动文件或其模块添加到 PATH 中的内容。",
+    "why": "Meridian 在登录节点上用调度器自己的命令放置、提交、检查和取消成员的作业：sbatch、squeue、scancel 和 scontrol，以及集群记录记账信息时的 sacct。它按运行时所用 PATH 找到的绝对路径运行每个命令，而这个命令不在其中。不是登录 shell 的会话（例如由服务启动的会话）可能缺少集群的启动文件或其模块添加到 PATH 中的内容。",
     "fix": [
       "在 PATH 含有调度器命令的环境中运行 Meridian：在集群的启动文件运行之后，或在 module load slurm 之后。"
     ]

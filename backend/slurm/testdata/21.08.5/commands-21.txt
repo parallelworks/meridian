@@ -1,0 +1,108 @@
+21-scontrol-show-node-drained  [as alice]
+    scontrol --all --oneliner show node
+22a-test-only  [as alice, stdin = 22a-test-only.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-p22-1 --output=/tmp/sub222/out --chdir=/tmp/sub222 --partition=debug --time=2 --nodes=1
+22b-sbatch  [as alice, stdin = 22b-sbatch.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-p22-1 --output=/tmp/sub222/out --chdir=/tmp/sub222 --partition=debug --time=2 --nodes=1
+22c-squeue  [as alice]
+    squeue --noheader --states=all --jobs=3 --format='%i|%T|%r'
+23a-test-only  [as alice, stdin = 23a-test-only.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-p23-1 --output=/tmp/sub223/out --chdir=/tmp/sub223 --partition=debug --time=2 --nodes=1 --constraint=ib
+23b-sbatch  [as alice, stdin = 23b-sbatch.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-p23-1 --output=/tmp/sub223/out --chdir=/tmp/sub223 --partition=debug --time=2 --nodes=1 --constraint=ib
+23c-squeue  [as alice]
+    squeue --noheader --states=all --jobs=5 --format='%i|%T|%r'
+24a-test-only  [as alice, stdin = 24a-test-only.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-p24-1 --output=/tmp/sub224/out --chdir=/tmp/sub224 --partition=debug --time=2 --nodes=1
+24b-sbatch  [as alice, stdin = 24b-sbatch.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-p24-1 --output=/tmp/sub224/out --chdir=/tmp/sub224 --partition=debug --time=2 --nodes=1
+24c-squeue  [as alice]
+    squeue --noheader --states=all --jobs=7 --format='%i|%T|%r'
+25a-test-only  [as alice, stdin = 25a-test-only.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-p25-1 --output=/tmp/sub225/out --chdir=/tmp/sub225 --partition=debug --time=2 --nodes=1
+25b-sbatch  [as alice, stdin = 25b-sbatch.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-p25-1 --output=/tmp/sub225/out --chdir=/tmp/sub225 --partition=debug --time=2 --nodes=1
+25c-squeue  [as alice]
+    squeue --noheader --states=all --jobs=9 --format='%i|%T|%r'
+26a-test-only  [as alice, stdin = 26a-test-only.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-p26-1 --output=/tmp/sub226/out --chdir=/tmp/sub226 --partition=debug --time=2 --nodes=1
+26b-sbatch  [as alice, stdin = 26b-sbatch.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-p26-1 --output=/tmp/sub226/out --chdir=/tmp/sub226 --partition=debug --time=2 --nodes=1
+26c-squeue  [as alice]
+    squeue --noheader --states=all --jobs=11 --format='%i|%T|%r'
+27a-test-only  [as alice, stdin = 27a-test-only.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-p27-1 --output=/tmp/sub227/out --chdir=/tmp/sub227 --partition=debug --time=2 --nodes=1 --constraint=nosuch
+27b-sbatch  [as alice, stdin = 27b-sbatch.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-p27-1 --output=/tmp/sub227/out --chdir=/tmp/sub227 --partition=debug --time=2 --nodes=1 --constraint=nosuch
+28a-test-only  [as alice, stdin = 28a-test-only.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-p28-1 --output=/tmp/sub228/out --chdir=/tmp/sub228 --partition=debug --time=2 --nodes=1 --gres=gpu:nosuch:1
+28b-sbatch  [as alice, stdin = 28b-sbatch.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-p28-1 --output=/tmp/sub228/out --chdir=/tmp/sub228 --partition=debug --time=2 --nodes=1 --gres=gpu:nosuch:1
+29a-test-only  [as alice, stdin = 29a-test-only.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-p29-1 --output=/tmp/sub229/out --chdir=/tmp/sub229 --partition=debug --time=2 --nodes=1 --mem=999999
+29b-sbatch  [as alice, stdin = 29b-sbatch.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-p29-1 --output=/tmp/sub229/out --chdir=/tmp/sub229 --partition=debug --time=2 --nodes=1 --mem=999999
+30a-test-only  [as alice, stdin = 30a-test-only.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-p30-1 --output=/tmp/sub230/out --chdir=/tmp/sub230 --partition=debug --time=2 --nodes=1 --ntasks-per-node=1 --cpus-per-task=3
+30b-sbatch  [as alice, stdin = 30b-sbatch.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-p30-1 --output=/tmp/sub230/out --chdir=/tmp/sub230 --partition=debug --time=2 --nodes=1 --ntasks-per-node=1 --cpus-per-task=3
+30c-squeue  [as alice]
+    squeue --noheader --states=all --jobs=19 --format='%i|%T|%r'
+31a-test-only  [as alice, stdin = 31a-test-only.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-p31-1 --output=/tmp/sub231/out --chdir=/tmp/sub231 --partition=debug --time=2 --nodes=1 --gres=gpu:3
+31b-sbatch  [as alice, stdin = 31b-sbatch.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-p31-1 --output=/tmp/sub231/out --chdir=/tmp/sub231 --partition=debug --time=2 --nodes=1 --gres=gpu:3
+32a-test-only  [as alice, stdin = 32a-test-only.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-p32-1 --output=/tmp/sub232/out --chdir=/tmp/sub232 --partition=debug --time=2 --nodes=1 --account=nosuch
+32b-sbatch  [as alice, stdin = 32b-sbatch.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-p32-1 --output=/tmp/sub232/out --chdir=/tmp/sub232 --partition=debug --time=2 --nodes=1 --account=nosuch
+32c-squeue  [as alice]
+    squeue --noheader --states=all --jobs=23 --format='%i|%T|%r'
+34a-test-only  [as alice, stdin = 34a-test-only.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-p34-1 --output=/tmp/sub234/out --chdir=/tmp/sub234 --partition=debug --time=2 --nodes=1 --qos=nosuch
+34b-sbatch  [as alice, stdin = 34b-sbatch.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-p34-1 --output=/tmp/sub234/out --chdir=/tmp/sub234 --partition=debug --time=2 --nodes=1 --qos=nosuch
+34c-squeue  [as alice]
+    squeue --noheader --states=all --jobs=25 --format='%i|%T|%r'
+35a-test-only  [as alice, stdin = 35a-test-only.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-p35-1 --output=/tmp/sub235/out --chdir=/tmp/sub235 --partition=debug --time=20 --nodes=1
+35b-sbatch  [as alice, stdin = 35b-sbatch.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-p35-1 --output=/tmp/sub235/out --chdir=/tmp/sub235 --partition=debug --time=20 --nodes=1
+35c-squeue  [as alice]
+    squeue --noheader --states=all --jobs=27 --format='%i|%T|%r'
+36-scontrol-show-node  [as alice]
+    scontrol --all --oneliner show node
+36b-scontrol-show-node-not-all  [as alice]
+    scontrol --oneliner show node
+40a-test-only  [as alice, stdin = 40a-test-only.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-p40-1 --output=/tmp/sub240/out --chdir=/tmp/sub240 --partition=debug --time=20 --nodes=1
+40b-sbatch  [as alice, stdin = 40b-sbatch.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-p40-1 --output=/tmp/sub240/out --chdir=/tmp/sub240 --partition=debug --time=20 --nodes=1
+41a-test-only  [as alice, stdin = 41a-test-only.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-p41-1 --output=/tmp/sub241/out --chdir=/tmp/sub241 --partition=debug --time=2 --nodes=1 --qos=nosuch
+41b-sbatch  [as alice, stdin = 41b-sbatch.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-p41-1 --output=/tmp/sub241/out --chdir=/tmp/sub241 --partition=debug --time=2 --nodes=1 --qos=nosuch
+41c-squeue  [as alice]
+    squeue --noheader --states=all --jobs=3 --format='%i|%T|%r'
+43a-test-only  [as alice, stdin = 43a-test-only.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-p43-1 --output=/tmp/sub243/out --chdir=/tmp/sub243 --partition=debug --time=2 --nodes=1 --nodes=5
+43b-sbatch  [as alice, stdin = 43b-sbatch.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-p43-1 --output=/tmp/sub243/out --chdir=/tmp/sub243 --partition=debug --time=2 --nodes=1 --nodes=5
+50-scontrol-show-node-spec  [as alice]
+    scontrol --all --oneliner show node
+51-sinfo-nodes-spec  [as alice]
+    sinfo --noheader --Node --partition=debug --format='%N|%c|%m|%G'
+52a-test-only  [as alice, stdin = 52a-test-only.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-p52-1 --output=/tmp/sub252/out --chdir=/tmp/sub252 --partition=debug --time=2 --nodes=1 --mem=900M
+52b-sbatch  [as alice, stdin = 52b-sbatch.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-p52-1 --output=/tmp/sub252/out --chdir=/tmp/sub252 --partition=debug --time=2 --nodes=1 --mem=900M
+53a-test-only  [as alice, stdin = 53a-test-only.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-p53-1 --output=/tmp/sub253/out --chdir=/tmp/sub253 --partition=debug --time=2 --nodes=1 --mem=700M
+53b-sbatch  [as alice, stdin = 53b-sbatch.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-p53-1 --output=/tmp/sub253/out --chdir=/tmp/sub253 --partition=debug --time=2 --nodes=1 --mem=700M
+53c-squeue  [as alice]
+    squeue --noheader --states=all --jobs=5 --format='%i|%T|%r'
+54a-test-only  [as alice, stdin = 54a-test-only.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-p54-1 --output=/tmp/sub254/out --chdir=/tmp/sub254 --partition=debug --time=2 --nodes=1 --ntasks-per-node=1 --cpus-per-task=2
+54b-sbatch  [as alice, stdin = 54b-sbatch.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-p54-1 --output=/tmp/sub254/out --chdir=/tmp/sub254 --partition=debug --time=2 --nodes=1 --ntasks-per-node=1 --cpus-per-task=2

@@ -3140,7 +3140,7 @@
   },
   "scheduler_rejected": {
     "title": "Trabajo que el planificador rechazó",
-    "why": "El planificador se negó a aceptar el trabajo, y dijo por qué: una cuenta o una QoS que el miembro no puede usar, una partición que la cuenta no puede usar, más nodos, memoria o GPU de los que tiene cualquier nodo, o un límite de tiempo que la partición no permite. Enviarlo de nuevo no lo cambiaría. El trabajo falla antes de su primer paso, y se vuelve a asignar, a otro miembro de su grupo si lo hay.",
+    "why": "El planificador rechazó el trabajo, y dijo por qué: como una cuenta o una QoS que el miembro no puede usar, una partición que la cuenta no puede usar, una restricción que ningún nodo tiene, más nodos, memoria o GPU de los que tiene cualquier nodo, o un límite de tiempo que la partición no permite. Lo rechaza así hasta que cambien el clúster o los ajustes del miembro. Al colocar el trabajo, primero se pregunta al planificador cuándo lo iniciaría (sbatch --test-only): donde ahí lo rechaza con uno de los rechazos que el sbatch real hace también del mismo trabajo, como de una restricción que ningún nodo tiene, o de una cuenta sin asociación del usuario donde se impone la contabilidad, el miembro queda fuera para el trabajo antes de enviar nada. Cualquier otro rechazo ahí, como Requested node configuration is not available, que Slurm dice igual de un trabajo cuyos nodos están drenados, caídos o reservados, que aceptaría y retendría, y de uno que ningún nodo puede ejecutar, deja dentro al miembro: encolaría el trabajo. Donde sbatch rechaza el trabajo al enviarlo, el trabajo falla antes de su primer paso, y se coloca otra vez, en otro miembro de su grupo si lo hay.",
     "fix": [
       "Cambia los ajustes del miembro, o el resources: del trabajo, según lo que dijo el planificador."
     ]
@@ -3198,9 +3198,24 @@
       "Ejecuta Meridian donde los comandos del planificador lleguen al clúster al que se envió el trabajo, como con el SLURM_CONF con el que se ejecutó."
     ]
   },
+  "scheduler_directive_refused": {
+    "title": "Directiva que Meridian no pasa al planificador",
+    "why": "Un miembro del backend slurm puede pasar a sbatch opciones propias, en directives de groups.yaml: cada una, una opción, como la toma una línea de órdenes, sin #SBATCH, como --constraint=a100 o -C a100. Meridian lee cada una como lo hace sbatch, incluido el comienzo del nombre de una opción, y pasa cada una a sbatch en su forma larga, antes de sus propias opciones. Rechaza una opción que sbatch no tiene, o que no puede distinguir de otra; un argumento que no es una opción, que sbatch tomaría por el script del trabajo; y una opción que Meridian fija por sí mismo, o que rompería cómo ejecuta un trabajo: el nombre del trabajo, su salida, su directorio de trabajo, su límite de tiempo, un array, una dependencia, una reencolación, una retención, una señal, el entorno que recibe el trabajo, que cualquier --export salvo ALL llena con el de sbatch, un token incluido, y --get-user-env con el entorno de inicio de sesión, el usuario o el contenedor con que se ejecuta, un script distinto del de Meridian, como el que dan --wrap y --bbf, y una opción que impide que sbatch envíe el trabajo, o cambia lo que imprime. La partición, la cuenta, la QoS, la reserva, cuántos nodos, y los nodos completos, que también piden --core-spec y --thread-spec, son ajustes del miembro, que Meridian pasa a sbatch después de las directivas. Una directiva se rechaza al leer groups.yaml, en su línea, y otra vez al colocar un trabajo, en lugar de ignorarse, para que un trabajo nunca se envíe de otro modo que como dice el miembro.",
+    "fix": [
+      "Corrija la directiva en groups.yaml como dice el mensaje, o fije lo que fijaría con el ajuste del miembro que nombra el mensaje.",
+      "sbatch --help lista las opciones de sbatch."
+    ]
+  },
+  "scheduler_directive_conflict": {
+    "title": "Directiva que fija lo que fija el resources: del trabajo",
+    "why": "Una directiva de un miembro que fija las CPU, la memoria o las GPU de un trabajo, como --mem=64G o --gres=gpu:2, sirve a los trabajos que no declaran ese recurso en su resources:. Un trabajo que lo declara lo pediría dos veces, y la opción propia de Meridian, que sbatch lee la última, ganaría sobre lo que dice el miembro, así que la colocación deja fuera al miembro para ese trabajo, y lo coloca en otro miembro de su grupo si alguno puede tomarlo. Las directivas que fijan las CPU son las que fijan las tareas de un nodo o las CPU de una tarea, como hace Meridian para el cpu de un trabajo, --ntasks, --ntasks-per-node, --tasks-per-node, --cpus-per-task, --ntasks-per-gpu, --ntasks-per-tres y --tres-per-task, --cpus-per-gpu, que sbatch no acepta junto a --cpus-per-task, y --overcommit, que puede dar menos CPU a un trabajo; las que solo eligen nodos, o solo pueden darle más CPU, como --hint, --threads-per-core o --mincpus, pasan; la memoria, --mem, --mem-per-cpu y --mem-per-gpu; y las GPU, --gres, cuyo último valor sustituye a los otros, las que empiezan por --gpus, --ntasks-per-gpu, --ntasks-per-tres y --tres-per-task.",
+    "fix": [
+      "Quite el recurso del resources: del trabajo, para que lo fije la directiva, o ejecute el trabajo en un grupo con un miembro cuyas directivas no lo fijen."
+    ]
+  },
   "scheduler_command_missing": {
     "title": "Comando del planificador que no se encuentra",
-    "why": "Meridian envía, consulta y cancela los trabajos de un miembro con los propios comandos del planificador en el nodo de acceso: sbatch, squeue, scancel y scontrol, y sacct donde el clúster lleva contabilidad. Ejecuta cada uno por su ruta absoluta, como lo encuentra el PATH con el que se ejecuta, y este no está allí. Una sesión que no es un shell de inicio de sesión, como la que inicia un servicio, puede no tener lo que los archivos de inicio del clúster, o sus módulos, añaden al PATH.",
+    "why": "Meridian coloca, envía, consulta y cancela los trabajos de un miembro con los propios comandos del planificador en el nodo de acceso: sbatch, squeue, scancel y scontrol, y sacct donde el clúster lleva contabilidad. Ejecuta cada uno por su ruta absoluta, como lo encuentra el PATH con el que se ejecuta, y este no está allí. Una sesión que no es un shell de inicio de sesión, como la que inicia un servicio, puede no tener lo que los archivos de inicio del clúster, o sus módulos, añaden al PATH.",
     "fix": [
       "Ejecuta Meridian donde el PATH tenga los comandos del planificador: después de que se ejecuten los archivos de inicio del clúster, o después de module load slurm."
     ]

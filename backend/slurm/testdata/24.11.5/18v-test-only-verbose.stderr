@@ -1,0 +1,16 @@
+sbatch: defined options
+sbatch: -------------------- --------------------
+sbatch: chdir               : /tmp/sub105
+sbatch: export              : ALL
+sbatch: job-name            : meridian-t105-1
+sbatch: no-requeue          : no-requeue
+sbatch: nodes               : 1
+sbatch: output              : /tmp/sub105/out
+sbatch: parsable            : set
+sbatch: partition           : debug
+sbatch: test-only           : set
+sbatch: time                : 00:02:00
+sbatch: verbose             : 1
+sbatch: -------------------- --------------------
+sbatch: end of defined options
+sbatch: Job 18 to start at 1796779117 using 1 processors on nodes n1 in partition debug

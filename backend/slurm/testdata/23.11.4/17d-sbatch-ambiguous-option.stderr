@@ -1,0 +1,2 @@
+sbatch: option '--me=1' is ambiguous; possibilities: '--mem' '--mem-bind' '--mem-per-cpu' '--mem-per-gpu'
+Try "sbatch --help" for more information

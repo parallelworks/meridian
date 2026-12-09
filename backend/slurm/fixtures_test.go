@@ -100,9 +100,9 @@ func TestFixturePartitions(t *testing.T) {
 		out, _, _ := captured(t, release, "03-scontrol-show-partition")
 		ps := parsePartitions(out)
 		want := []batch.Partition{
-			{Name: "debug", State: "UP", Up: true, MaxSeconds: 600, DefaultSeconds: 300},
-			{Name: "down", State: "DOWN"},
-			{Name: "hidden", State: "UP", Up: true},
+			{Name: "debug", State: "UP", Up: true, MaxSeconds: 600, DefaultSeconds: 300, Nodes: "n1"},
+			{Name: "down", State: "DOWN", Nodes: "n1"},
+			{Name: "hidden", State: "UP", Up: true, Nodes: "n1"},
 		}
 		var got []batch.Partition
 		for _, p := range ps {
@@ -318,7 +318,9 @@ func TestFixtureSubmitted(t *testing.T) {
 		}
 		for _, file := range names {
 			name := strings.TrimSuffix(filepath.Base(file), ".exit")
-			if name == "01-sbatch-version" {
+			// Neither a release nor help is a submission, nor is one that
+			// --quiet keeps from printing its ID (19a).
+			if slices.Contains([]string{"01-sbatch-version", "17a-sbatch-help", "17b-sbatch-usage", "19a-sbatch-quiet"}, name) {
 				continue
 			}
 			out, _, code := captured(t, release, name)

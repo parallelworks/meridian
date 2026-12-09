@@ -743,7 +743,21 @@ var (
 // scheduler is slurm or pbs, version its release, or unknown, minimum the
 // oldest Meridian supports, and federated whether its cluster is one of a
 // federation; and variable is an environment variable's name, value what
-// it holds, and cluster the cluster's own name.
+// it holds, and cluster the cluster's own name. directive is one of a
+// member's directives, as groups.yaml writes it; option the option of the
+// submit command it gives, in its long form, or the argument that isn't
+// one; reason, of a refused directive, why: unknown, an option the
+// command doesn't have; ambiguous, the start of more than one; argument, a
+// value given to an option that takes none, or none given to one that
+// needs one; operand, an argument that isn't an option; end, --, after
+// which every argument is one; release, an
+// option the command reads as another in some release; meridian, one
+// Meridian sets, or relies on; output, one that keeps the command from
+// submitting, or changes what it prints; environment, one that changes
+// the job's environment; isolation, one that changes what the job runs
+// in, or as; or partition, account, qos, reservation, nodes or exclusive,
+// the member's setting that sets it; and resource cpu, memory or gpu, of
+// a job's resources:.
 var (
 	MemberSettingInvalid        = define(Error, "member_setting_invalid", "Member's setting its backend can't use", "member", "key", "reason")
 	SchedulerCommandMissing     = define(Error, "scheduler_command_missing", "Scheduler's command not found", "host", "command")
@@ -761,6 +775,8 @@ var (
 	SchedulerCallerRefused      = define(Error, "scheduler_caller_refused", "Job that calls a workflow, which a batch scheduler's member doesn't run", "member")
 	SchedulerRelayNoAddress     = define(Error, "scheduler_relay_no_address", "Login node without a private address its compute nodes reach", "member", "host", "network", "has_network")
 	SchedulerPlacementElsewhere = define(Error, "scheduler_placement_elsewhere", "Job on another cluster than the scheduler's commands reach", "host")
+	SchedulerDirectiveRefused   = define(Error, "scheduler_directive_refused", "Directive Meridian doesn't give the scheduler", "member", "directive", "option", "reason")
+	SchedulerDirectiveConflict  = define(Error, "scheduler_directive_conflict", "Directive that sets what the job's resources set", "member", "directive", "resource")
 )
 
 // The meridian command's directories. mode is a file's or directory's

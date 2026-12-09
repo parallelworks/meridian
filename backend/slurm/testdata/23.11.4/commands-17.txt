@@ -1,0 +1,88 @@
+17a-sbatch-help  [as alice]
+    sbatch --help
+17b-sbatch-usage  [as alice]
+    sbatch --usage
+17c-sbatch-unknown-option  [as alice, stdin = 17c-sbatch-unknown-option.stdin]
+    sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t101-1 --output=/tmp/sub101/out --chdir=/tmp/sub101 --partition=debug --time=2 --nodes=1 --nosuch=1
+17d-sbatch-ambiguous-option  [as alice, stdin = 17d-sbatch-ambiguous-option.stdin]
+    sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t101-1 --output=/tmp/sub101/out --chdir=/tmp/sub101 --partition=debug --time=2 --nodes=1 --me=1
+17e-sbatch-argument-not-allowed  [as alice, stdin = 17e-sbatch-argument-not-allowed.stdin]
+    sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t101-1 --output=/tmp/sub101/out --chdir=/tmp/sub101 --partition=debug --time=2 --nodes=1 --hold=1
+18a-test-only-idle  [as alice, stdin = 18a-test-only-idle.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t102-1 --output=/tmp/sub102/out --chdir=/tmp/sub102 --partition=debug --time=2 --nodes=1
+18b-test-only-idle-default-format  [as alice, stdin = 18b-test-only-idle-default-format.stdin]
+    sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t102-1 --output=/tmp/sub102/out --chdir=/tmp/sub102 --partition=debug --time=2 --nodes=1
+18c-test-only-resources  [as alice, stdin = 18c-test-only-resources.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t102-1 --output=/tmp/sub102/out --chdir=/tmp/sub102 --partition=debug --time=2 --nodes=1 --ntasks-per-node=1 --cpus-per-task=2 --mem=100M --gres=gpu:tesla:1
+18d-sbatch-busy  [as alice, stdin = 18d-sbatch-busy.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-a103-1 --output=/tmp/sub103/out --chdir=/tmp/sub103 --partition=debug --time=2 --nodes=1 --cpus-per-task=2
+18e-test-only-busy  [as alice, stdin = 18e-test-only-busy.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t104-1 --output=/tmp/sub104/out --chdir=/tmp/sub104 --partition=debug --time=2 --nodes=1 --ntasks-per-node=1 --cpus-per-task=1
+18f-test-only-busy-default-format  [as alice, stdin = 18f-test-only-busy-default-format.stdin]
+    sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t104-1 --output=/tmp/sub104/out --chdir=/tmp/sub104 --partition=debug --time=2 --nodes=1 --ntasks-per-node=1 --cpus-per-task=1
+18g-squeue-busy-start-end  [as alice]
+    SLURM_TIME_FORMAT=%s squeue --noheader --jobs=5 --format='%S|%e'
+18h-test-only-constraint  [as alice, stdin = 18h-test-only-constraint.stdin]
+    sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t105-1 --output=/tmp/sub105/out --chdir=/tmp/sub105 --partition=debug --time=2 --nodes=1 --constraint=nosuch
+18i-test-only-over-partition-time  [as alice, stdin = 18i-test-only-over-partition-time.stdin]
+    sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t105-1 --output=/tmp/sub105/out --chdir=/tmp/sub105 --partition=debug --time=20 --nodes=1
+18j-test-only-qos-nosuch  [as alice, stdin = 18j-test-only-qos-nosuch.stdin]
+    sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t105-1 --output=/tmp/sub105/out --chdir=/tmp/sub105 --partition=debug --time=2 --nodes=1 --qos=nosuch
+18k-test-only-account-nosuch  [as alice, stdin = 18k-test-only-account-nosuch.stdin]
+    sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t105-1 --output=/tmp/sub105/out --chdir=/tmp/sub105 --partition=debug --time=2 --nodes=1 --account=nosuch
+18m-test-only-mem-too-big  [as alice, stdin = 18m-test-only-mem-too-big.stdin]
+    sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t105-1 --output=/tmp/sub105/out --chdir=/tmp/sub105 --partition=debug --time=2 --nodes=1 --mem=999999999
+18n-test-only-cpus-too-many  [as alice, stdin = 18n-test-only-cpus-too-many.stdin]
+    sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t105-1 --output=/tmp/sub105/out --chdir=/tmp/sub105 --partition=debug --time=2 --nodes=1 --ntasks-per-node=1 --cpus-per-task=3
+18o-test-only-gpus-too-many  [as alice, stdin = 18o-test-only-gpus-too-many.stdin]
+    sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t105-1 --output=/tmp/sub105/out --chdir=/tmp/sub105 --partition=debug --time=2 --nodes=1 --gres=gpu:3
+18p-test-only-partition-down  [as alice, stdin = 18p-test-only-partition-down.stdin]
+    sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t105-1 --output=/tmp/sub105/out --chdir=/tmp/sub105 --partition=down --time=2 --nodes=1
+18q-test-only-partition-hidden  [as alice, stdin = 18q-test-only-partition-hidden.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t105-1 --output=/tmp/sub105/out --chdir=/tmp/sub105 --partition=hidden --time=2 --nodes=1
+18r-test-only-partition-nosuch  [as alice, stdin = 18r-test-only-partition-nosuch.stdin]
+    sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t105-1 --output=/tmp/sub105/out --chdir=/tmp/sub105 --partition=nosuch --time=2 --nodes=1
+18s-test-only-time-bogus  [as alice, stdin = 18s-test-only-time-bogus.stdin]
+    sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t105-1 --output=/tmp/sub105/out --chdir=/tmp/sub105 --partition=debug --time=bogus --nodes=1
+18t-test-only-dir-missing  [as alice, stdin = 18t-test-only-dir-missing.stdin]
+    sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t106-1 --output=/nonexistent/out --chdir=/nonexistent --partition=debug --time=2 --nodes=1
+18u-test-only-quiet  [as alice, stdin = 18u-test-only-quiet.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t105-1 --output=/tmp/sub105/out --chdir=/tmp/sub105 --partition=debug --time=2 --nodes=1 --quiet
+18v-test-only-verbose  [as alice, stdin = 18v-test-only-verbose.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t105-1 --output=/tmp/sub105/out --chdir=/tmp/sub105 --partition=debug --time=2 --nodes=1 --verbose
+18w-test-only-begin  [as alice, stdin = 18w-test-only-begin.stdin]
+    SLURM_TIME_FORMAT=%s sbatch --test-only --parsable --no-requeue --export=ALL --job-name=meridian-t105-1 --output=/tmp/sub105/out --chdir=/tmp/sub105 --partition=debug --time=2 --nodes=1 --begin=now+1hour
+19a-sbatch-quiet  [as alice, stdin = 19a-sbatch-quiet.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-a107-1 --output=/tmp/sub107/out --chdir=/tmp/sub107 --partition=debug --time=2 --nodes=1 --hold --quiet
+19b-sbatch-verbose  [as alice, stdin = 19b-sbatch-verbose.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-a108-1 --output=/tmp/sub108/out --chdir=/tmp/sub108 --partition=debug --time=2 --nodes=1 --hold --verbose
+19c-sbatch-repeated-mem  [as alice, stdin = 19c-sbatch-repeated-mem.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-a109-1 --output=/tmp/sub109/out --chdir=/tmp/sub109 --partition=debug --time=2 --nodes=1 --hold --mem=100M --mem=200M
+19d-sbatch-repeated-gres  [as alice, stdin = 19d-sbatch-repeated-gres.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-a110-1 --output=/tmp/sub110/out --chdir=/tmp/sub110 --partition=debug --time=2 --nodes=1 --hold --gres=gpu:tesla:1 --gres=gpu:2
+19e-sbatch-repeated-cpus  [as alice, stdin = 19e-sbatch-repeated-cpus.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-a111-1 --output=/tmp/sub111/out --chdir=/tmp/sub111 --partition=debug --time=2 --nodes=1 --hold --ntasks-per-node=1 --cpus-per-task=1 --cpus-per-task=2
+19f-sbatch-prefix-repeated-partition  [as alice, stdin = 19f-sbatch-prefix-repeated-partition.stdin]
+    sbatch --parsable --no-requeue --export=ALL --job-name=meridian-a112-1 --output=/tmp/sub112/out --chdir=/tmp/sub112 --partition=debug --time=2 --nodes=1 --hold --comm=prefix --partition=hidden --partition=debug
+19g-scontrol-show-job-repeated-mem  [as alice]
+    scontrol --oneliner show job 22
+19h-scontrol-show-job-repeated-gres  [as alice]
+    scontrol --oneliner show job 23
+19i-scontrol-show-job-repeated-cpus  [as alice]
+    scontrol --oneliner show job 24
+19j-scontrol-show-job-prefix-repeated-partition  [as alice]
+    scontrol --oneliner show job 25
+20a-sinfo-nodes  [as alice]
+    sinfo --noheader --Node --partition=debug --format='%N|%c|%m|%G'
+20b-sinfo-nodes-hidden  [as alice]
+    sinfo --noheader --Node --partition=hidden --format='%N|%c|%m|%G'
+20c-sinfo-nodes-all  [as alice]
+    sinfo --noheader --all --Node --partition=hidden --format='%N|%c|%m|%G'
+20d-sinfo-nodes-down  [as alice]
+    sinfo --noheader --Node --partition=down --format='%N|%c|%m|%G'
+20e-sinfo-nodes-nosuch  [as alice]
+    sinfo --noheader --Node --partition=nosuch --format='%N|%c|%m|%G'
+20f-sinfo-summary  [as alice]
+    sinfo --noheader --partition=debug --format='%c|%m|%G'
+20g-scontrol-show-partition-caps  [as alice]
+    scontrol --all --oneliner show partition

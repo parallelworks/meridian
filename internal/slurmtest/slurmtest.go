@@ -31,10 +31,14 @@ const (
 	EnvAccounting = "MERIDIAN_TEST_SLURM_ACCOUNTING"
 )
 
-// Node is the cluster's one node, and Cluster its name.
+// Node is the cluster's one node, and Cluster its name. Where it keeps
+// accounting, the test's user may use the account Account, and not
+// OtherAccount, which it has no association with.
 const (
-	Node    = "n1"
-	Cluster = "meridian"
+	Node         = "n1"
+	Cluster      = "meridian"
+	Account      = "tests"
+	OtherAccount = "other"
 )
 
 // Required skips the test unless it runs in make test-slurm's cluster.
@@ -139,6 +143,13 @@ func Resume(t testing.TB) {
 		}
 		time.Sleep(time.Second) //nolint:forbidigo // Slurm's state, which nothing signals
 	}
+}
+
+// Jobs returns the IDs of the user's jobs that are pending, running or
+// completing, as squeue lists them, a line each, or "" for none.
+func Jobs(t testing.TB) string {
+	t.Helper()
+	return strings.TrimSpace(command(t, "squeue", "--noheader", "--user="+strconv.Itoa(os.Getuid()), "--states=PENDING,RUNNING,COMPLETING", "--format=%i"))
 }
 
 // CancelJobs has every job of the user's cancelled as the test ends, and

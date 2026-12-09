@@ -1,0 +1,3 @@
+77=3 --mem=950M on own
+82=5 --mem=750M on own
+83=7 --mem=950M on debug
