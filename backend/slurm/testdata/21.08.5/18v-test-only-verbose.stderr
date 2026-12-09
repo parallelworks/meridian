@@ -1,0 +1,20 @@
+sbatch: defined options
+sbatch: -------------------- --------------------
+sbatch: chdir               : /tmp/sub105
+sbatch: export              : ALL
+sbatch: job-name            : meridian-t105-1
+sbatch: no-requeue          : no-requeue
+sbatch: nodes               : 1
+sbatch: output              : /tmp/sub105/out
+sbatch: parsable            : set
+sbatch: partition           : debug
+sbatch: test-only           : set
+sbatch: time                : 00:02:00
+sbatch: verbose             : 1
+sbatch: -------------------- --------------------
+sbatch: end of defined options
+sbatch: select/cons_res: common_init: select/cons_res loaded
+sbatch: select/cons_tres: common_init: select/cons_tres loaded
+sbatch: select/cray_aries: init: Cray/Aries node selection plugin loaded
+sbatch: select/linear: init: Linear node selection plugin loaded with argument 1
+sbatch: Job 19 to start at 1796779114 using 1 processors on nodes n1 in partition debug

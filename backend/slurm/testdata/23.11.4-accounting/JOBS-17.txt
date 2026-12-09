@@ -1,0 +1,1 @@
+19c=21 --mem=100M --mem=200M; 19d=22 --gres=gpu:tesla:1 --gres=gpu:2; 19e=23 --cpus-per-task=1 --cpus-per-task=2; 19f=24 --comm=prefix --partition=hidden --partition=debug

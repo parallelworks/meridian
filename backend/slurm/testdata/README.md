@@ -45,6 +45,17 @@ debian-trixie ../24.11.5-auth` capture the token cases (below).
 
 Nothing in them was edited. These were captured on 2026-11-06.
 
+`run.sh` copies only what the directory doesn't have yet: a file it has
+is kept, and one captured again that differs from it is said. With a
+fourth argument, `17`, `capture.sh` takes only the captures from 17 on
+(`capture/capture-17.sh`), which it otherwise takes after the rest: it
+sets the cluster up again with two GPUs, as `gres`, and two partitions
+that cap a node (`slurm-17.conf`, `gres-17.conf`), and writes its command
+lines to `commands-17.txt` and its jobs to `JOBS-17.txt`. Those were
+captured on 2026-12-09, with `./run.sh <image> <directory> noacct|acct
+17`, from images built from the same layers as the rest, whose packages,
+as `dpkg.txt` says them, and whose `slurm.conf`, were the same.
+
 ## What they show
 
 - `--nodes=2 --ntasks=1` gets one node: sbatch says it can't run 1
@@ -60,6 +71,47 @@ Nothing in them was edited. These were captured on 2026-11-06.
   `PartitionNodeLimit` (`16b`). A down node's wasn't captured.
 - scancel says nothing, and exits 0, of a job that runs, has ended, or
   that the cluster doesn't know (`06g`, `14a`–`14c`).
+- sbatch's own options, as `--help` and `--usage` list them (`17a`,
+  `17b`), are fewer than getopt_long takes: Slurm's source has hidden
+  ones, as `--test-only` and `--tasks-per-node`; and 24.11's `--help`
+  still lists `--power`, which 24.11's sbatch doesn't take. getopt_long
+  takes an unambiguous start of an option's name, as `--comm` for
+  `--comment` (`19f`, `19j`). An option it doesn't know, one it can't
+  tell, and a value given to an option that takes none, each end sbatch
+  with status 255 and a line of getopt's own, without `error:` (`17c`–
+  `17e`).
+- An option given twice takes its last value: `--mem` (`19c`, `19g`),
+  `--gres`, whose two values aren't merged (`19d`, `19h`),
+  `--cpus-per-task` (`19e`, `19i`) and `--partition` (`19f`, `19j`).
+- `--test-only` prints, on its standard error, and exits 0, `sbatch: Job
+  N to start at <time> using …`, the time in `SLURM_TIME_FORMAT`'s `%s`,
+  Unix seconds, where it is set, in each release (`18a`, `18c`, `18e`,
+  `18q`, `18w`), and else in the local time, as `2026-12-09T01:13:10`
+  (`18b`, `18f`). On an idle node the time is now; on a busy one, when
+  the job that holds it ends (`18e`, `18g`). A refusal of the
+  controller's is `allocation failure: <why>`, without `sbatch:`, and
+  exit 1: a constraint no node has (`18h`), more memory, CPUs or GPUs
+  than any node has (`18m`–`18o`), a partition there isn't (`18r`), and,
+  with accounting, an account the user has no association with
+  (`23.11.4-accounting/18k`, `18l`). Without accounting, an account or
+  a QoS that isn't there gets a time all the same (`18j`, `18k`), and so
+  does a QoS that isn't there
+  with accounting, whose `AccountingStorageEnforce` is `associations`
+  alone (`23.11.4-accounting/18j`); and so do a time longer than the
+  partition allows, with `EnforcePartLimits=NO` (`18i`), a partition
+  that is down (`18p`), and a working directory and output that aren't
+  there (`18t`). A `--time` sbatch can't read is its own refusal, exit
+  255 (`18s`).
+- `--quiet` keeps `--test-only`'s line, and `--parsable`'s job ID, from
+  being printed (`18u`, `19a`); `--verbose` adds its own lines on
+  standard error (`18v`, `19b`).
+- sinfo refuses `--all` with `--partition` (`20c`), and lists a hidden
+  partition's nodes, and a down one's, when it is named (`20b`, `20d`);
+  of a partition there isn't, it prints nothing, and exits 0 (`20e`).
+  `--Node` gives each node a line of its own: `%c` its CPUs, `%m` its
+  memory in megabytes and `%G` its gres, as `gpu:tesla:2` (`20a`).
+  `scontrol show partition` shows `MaxCPUsPerNode` and `MaxMemPerNode`,
+  or `MaxMemPerCPU` in its place where it is set (`20g`).
 
 ## Tokens and munge
 

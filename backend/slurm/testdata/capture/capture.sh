@@ -2,8 +2,11 @@
 # Runs as the container's main process (root). Sets up a one-node Slurm
 # cluster and captures command outputs into /out.
 # Usage: capture.sh acct|noacct
+# capture.sh acct|noacct 17 takes only the captures from 17 on, which
+# came later (capture-17.sh), so that they can be taken alone.
 set -u
 ACCT=$1
+FROM=${2:-}
 OUT=/out
 mkdir -p $OUT
 PLUG=/usr/lib/x86_64-linux-gnu/slurm-wlm
@@ -88,6 +91,8 @@ write_conf() {
     echo "PartitionName=down Nodes=n1 MaxTime=UNLIMITED State=DOWN"
     echo "PartitionName=hidden Nodes=n1 MaxTime=UNLIMITED Hidden=YES State=UP"
   } > /etc/slurm/slurm.conf
+  # capture-17.sh's changes, where it makes them.
+  [ -n "${CONF_HOOK:-}" ] && $CONF_HOOK
   rm -f /etc/slurm/cgroup.conf
   if [ "$mode" = cgroup ]; then
     {
@@ -212,6 +217,11 @@ SLEEP='#!/bin/sh
 sleep 600
 '
 
+if [ "$FROM" = 17 ]; then
+  . "$(dirname "$0")/capture-17.sh"
+  exit
+fi
+
 # ---- configuration -------------------------------------------------------
 cap 01-sbatch-version 'sbatch --version'
 cap 02-scontrol-show-config 'scontrol show config'
@@ -317,4 +327,6 @@ cap 14c-scancel-purged "scancel $A5"
 cap 12b-sacct-jobs-after-minjobage "sacct --allocations --noheader --parsable2 --jobs=$ALL --format=JobIDRaw,State"
 
 squeue -t all -o '%i|%T|%r|%j' > /var/log/slurm/final-squeue.txt 2>&1
+
+. "$(dirname "$0")/capture-17.sh"
 log "done"

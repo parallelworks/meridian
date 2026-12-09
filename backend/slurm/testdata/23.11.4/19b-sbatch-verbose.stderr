@@ -1,0 +1,15 @@
+sbatch: defined options
+sbatch: -------------------- --------------------
+sbatch: chdir               : /tmp/sub108
+sbatch: export              : ALL
+sbatch: hold                : set
+sbatch: job-name            : meridian-a108-1
+sbatch: no-requeue          : no-requeue
+sbatch: nodes               : 1
+sbatch: output              : /tmp/sub108/out
+sbatch: parsable            : set
+sbatch: partition           : debug
+sbatch: time                : 00:02:00
+sbatch: verbose             : 1
+sbatch: -------------------- --------------------
+sbatch: end of defined options

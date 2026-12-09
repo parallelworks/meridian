@@ -1,0 +1,2 @@
+sbatch: error: invalid partition specified: nosuch
+allocation failure: Invalid partition name specified
