@@ -9,7 +9,8 @@
 # TEST_UID and TEST_GID are alice's uid and gid: those of the user who
 # built the tests' binaries, which meridian runs only where they are the
 # user's or root's. With ACCOUNTING=1 the cluster keeps accounting, with
-# slurmdbd and MariaDB.
+# slurmdbd and MariaDB, and enforces it: alice may use the account tests,
+# and not other.
 set -u
 
 STATUS=/run/meridian-slurm
@@ -175,8 +176,9 @@ EOF
   for _ in $(seq 60); do sacctmgr -n list cluster > /dev/null 2>&1 && break; sleep 1; done
   sacctmgr -i add cluster meridian > /dev/null &&
     sacctmgr -i add account tests Cluster=meridian Description=tests Organization=meridian > /dev/null &&
-    sacctmgr -i add user alice Account=tests > /dev/null ||
-    fail "can't add the cluster, its account and alice to accounting"
+    sacctmgr -i add user alice Account=tests > /dev/null &&
+    sacctmgr -i add account other Cluster=meridian Description=other Organization=meridian > /dev/null ||
+    fail "can't add the cluster, its accounts and alice to accounting"
 fi
 
 # ---- slurmctld and slurmd ---------------------------------------------

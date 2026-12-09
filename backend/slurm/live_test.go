@@ -255,3 +255,36 @@ func TestLiveAccounting(t *testing.T) {
 		}
 	}
 }
+
+// TestLiveEstimate checks what Estimate reads of sbatch --test-only on
+// the idle node, a job that starts now, and that sbatch's refusal of a
+// constraint no node has is a rejection; and what Nodes reads of sinfo: n1,
+// of two CPUs, its memory, and no GPUs, and nothing of a partition there
+// isn't.
+func TestLiveEstimate(t *testing.T) {
+	slurmtest.Required(t)
+	slurmtest.CancelJobs(t)
+	s := &Scheduler{}
+	job := &batch.Job{
+		Name: liveName("estimate"), Dir: t.TempDir(), Script: []byte("#!/bin/sh\nexit 0\n"), Environ: os.Environ(),
+		WalltimeSeconds: 90, Resources: backend.Resources{MilliCPU: 1000}, Settings: &batch.Settings{Partition: "debug"}, Cluster: slurmtest.Cluster,
+	}
+	start, err := s.Estimate(t.Context(), job)
+	if err != nil || start.Before(time.Now().Add(-time.Minute)) || start.After(time.Now().Add(10*time.Second)) {
+		t.Errorf("the idle node's estimate: %v, %v", start, err)
+	}
+	job.Settings = &batch.Settings{Partition: "debug", Directives: []batch.Directive{{Text: "-C nosuch", Args: []string{"--constraint=nosuch"}}}}
+	if _, err := s.Estimate(t.Context(), job); err == nil || !strings.Contains(err.Error(), "Invalid feature specification") {
+		t.Errorf("a constraint no node has: %v", err)
+	}
+	if left := slurmtest.Jobs(t); left != "" {
+		t.Errorf("Estimate submitted %s", left)
+	}
+	nodes, err := s.Nodes(t.Context(), "debug")
+	if err != nil || len(nodes) != 1 || nodes[0].CPUs != 2 || !nodes[0].KnownMemory || nodes[0].Memory <= 0 || !nodes[0].KnownGPUs || len(nodes[0].GPUs) != 0 {
+		t.Errorf("Nodes(debug): %+v, %v", nodes, err)
+	}
+	if nodes, err := s.Nodes(t.Context(), "nosuch"); err != nil || len(nodes) != 0 {
+		t.Errorf("Nodes(nosuch): %+v, %v", nodes, err)
+	}
+}

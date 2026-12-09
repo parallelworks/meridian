@@ -5386,11 +5386,12 @@ Meridian's, which `sbatch` reads last, wins. A directive is refused, as
 script, or as no option of its own, or as an option it can't tell from
 another; where it gives what Meridian sets or relies on: the job's name,
 output, input, working directory, time limit, signal, requeue, hold,
-array, dependency, cluster, user, and `--parsable` and `--test-only`;
-what keeps `sbatch` from submitting, or changes what it prints, as
-`--quiet`, which leaves out the job's ID; the job's environment, as any
-`--export` but `ALL`, which copies a token into it; a container, or a
-security context; `--extra`, which 21.08 and 22.05 read as
+array, dependency, cluster, user and group, `--wait`, which keeps
+`sbatch` from returning until the job ends, and `--parsable` and
+`--test-only`; what keeps `sbatch` from submitting, or changes what it
+prints, as `--quiet`, which leaves out the job's ID; the job's
+environment, as `--export`, which, of any value but `ALL`, copies a
+token into it; a container, or a security context; `--extra`, which 21.08 and 22.05 read as
 `--extra-node-info`; and what a setting sets, as `--partition`,
 `--nodes` and `--exclusive`, or `--oversubscribe`. One that sets a job's
 CPUs, memory or GPUs, as `--mem=64G`, serves the jobs that don't declare
