@@ -3215,7 +3215,7 @@
   },
   "scheduler_command_missing": {
     "title": "找不到的调度器命令",
-    "why": "Meridian 在登录节点上用调度器自己的命令放置、提交、检查和取消成员的作业：sbatch、squeue、scancel、scontrol 和 sinfo，以及集群记录记账信息时的 sacct。它按运行时所用 PATH 找到的绝对路径运行每个命令，而这个命令不在其中。不是登录 shell 的会话（例如由服务启动的会话）可能缺少集群的启动文件或其模块添加到 PATH 中的内容。",
+    "why": "Meridian 在登录节点上用调度器自己的命令放置、提交、检查和取消成员的作业：sbatch、squeue、scancel 和 scontrol，以及集群记录记账信息时的 sacct。它按运行时所用 PATH 找到的绝对路径运行每个命令，而这个命令不在其中。不是登录 shell 的会话（例如由服务启动的会话）可能缺少集群的启动文件或其模块添加到 PATH 中的内容。",
     "fix": [
       "在 PATH 含有调度器命令的环境中运行 Meridian：在集群的启动文件运行之后，或在 module load slurm 之后。"
     ]

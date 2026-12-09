@@ -89,8 +89,6 @@ func command(ctx context.Context, state, name string, args []string, stdin io.Re
 			code, err = s.scancel(args)
 		case "scontrol":
 			code, err = s.scontrol(args, &out, &errOut)
-		case "sinfo":
-			code, err = s.sinfo(args, &out, &errOut)
 		}
 		return err
 	})
@@ -540,9 +538,10 @@ func (s *State) scancel(args []string) (int, error) {
 	return 0, nil
 }
 
-// scontrol shows the config, the partitions and the federation, as
-// scontrol show config, --all --oneliner show partition and show
-// federation do. Without --all, a hidden partition isn't shown.
+// scontrol shows the config, the partitions, the nodes and the
+// federation, as scontrol show config, --all --oneliner show partition,
+// --all --oneliner show node and show federation do. Without --all, a
+// hidden partition isn't shown, nor named as a node's.
 func (s *State) scontrol(args []string, out, errOut io.Writer) (int, error) {
 	every := false
 	var words []string
@@ -578,6 +577,39 @@ func (s *State) scontrol(args []string, out, errOut io.Writer) (int, error) {
 		}
 		fmt.Fprint(out, "\nSlurmctld(primary) at n1 is UP\n")
 		return 0, nil
+	case slices.Equal(words, []string{"show", "node"}):
+		// Each node, of every partition that has it, or the default node
+		// of one that names none, as a line of its own (testdata's 36, 50),
+		// with a Reason that reads as a key, as an administrator's can.
+		var names []string
+		nodes, parts := map[string]Node{}, map[string][]string{}
+		for _, p := range s.Partitions {
+			ns := p.Nodes
+			if len(ns) == 0 {
+				ns = []Node{{Name: "n1", CPUs: "2", Memory: "4000"}}
+			}
+			for _, n := range ns {
+				if _, ok := nodes[n.Name]; !ok {
+					names = append(names, n.Name)
+					nodes[n.Name] = n
+				}
+				if !p.Hidden || every {
+					parts[n.Name] = append(parts[n.Name], p.Name)
+				}
+			}
+		}
+		for _, name := range names {
+			n := nodes[name]
+			spec := ""
+			if n.MemSpecLimit != "" {
+				spec = " MemSpecLimit=" + n.MemSpecLimit
+			}
+			fmt.Fprintf(out, "NodeName=%s Arch=x86_64 CoresPerSocket=1 CPUAlloc=0 CPUEfctv=%s CPUTot=%s CPULoad=0.00 AvailableFeatures=(null) ActiveFeatures=(null) "+
+				"Gres=%s NodeAddr=%s NodeHostName=%s RealMemory=%s AllocMem=0 FreeMem=N/A Sockets=%s Boards=1%s State=IDLE ThreadsPerCore=1 "+
+				"Weight=1 Partitions=%s Reason=fake Partitions=elsewhere\n",
+				n.Name, cmpOr(n.CPUEfctv, n.CPUs), n.CPUs, cmpOr(n.Gres, "(null)"), n.Name, n.Name, n.Memory, n.CPUs, spec, strings.Join(parts[n.Name], ","))
+		}
+		return 0, nil
 	case slices.Equal(words, []string{"show", "federation"}):
 		// A cluster of no federation prints nothing.
 		if s.Federation != "" {
@@ -609,48 +641,6 @@ func (s *State) scontrol(args []string, out, errOut io.Writer) (int, error) {
 		return 0, nil
 	}
 	return 0, errUsage{strings.Join(args, " ")}
-}
-
-// sinfo lists a partition's nodes, as sinfo --noheader --Node
-// --partition --format='%N|%c|%m|%G' does: a hidden one's, and a down
-// one's, too, and nothing of a partition there isn't; and refuses --all
-// with --partition (testdata's 20a–20e).
-func (s *State) sinfo(args []string, out, errOut io.Writer) (int, error) {
-	var partition, format string
-	all := false
-	for _, a := range args {
-		name, value, _ := strings.Cut(a, "=")
-		switch name {
-		case "--noheader", "--Node":
-		case "--all":
-			all = true
-		case "--partition":
-			partition = value
-		case "--format":
-			format = value
-		default:
-			return 0, errUsage{a}
-		}
-	}
-	switch {
-	case all && partition != "":
-		fmt.Fprintln(errOut, "sinfo: error: Conflicting options, -a and -p, specified. Please choose one or the other.")
-		return 1, nil
-	case partition == "" || format != "%N|%c|%m|%G":
-		return 0, errUsage{strings.Join(args, " ")}
-	}
-	p := s.partition(partition)
-	if p == nil {
-		return 0, nil
-	}
-	nodes := p.Nodes
-	if len(nodes) == 0 {
-		nodes = []Node{{Name: "n1", CPUs: "2", Memory: "4000"}}
-	}
-	for _, n := range nodes {
-		fmt.Fprintf(out, "%s|%s|%s|%s\n", n.Name, n.CPUs, n.Memory, cmpOr(n.Gres, "(null)"))
-	}
-	return 0, nil
 }
 
 // stepd runs the job id, as slurmstepd does: its script, by sh, with what

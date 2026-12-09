@@ -5595,12 +5595,16 @@ takes no jobs (`scheduler_partition_unknown`,
 `scheduler_partition_down`), and a member for a job that calls a workflow
 (`scheduler_caller_refused`, [Workflows a step
 calls](#workflows-a-step-calls)). A member offers a job, of each node, as
-a job's resources are each node's, what it declares, or else what its
-partition's largest node has, as `sinfo --Node` says, of CPUs, memory,
-and GPUs of its `gpu-type`, or of any where it names none, but for what
-the partition allows a job of a node (`MaxCPUsPerNode`,
-`MaxMemPerNode`, `MaxMemPerCPU`): a job that asks for more is
-`resources_exceed_member`. Of any other member, Slurm is asked when it
+a job's resources are each node's, what it declares, or else what one
+node of its partition has of all the job asks at once, as `scontrol show
+node` says, a node drained or down among them, which comes back: its
+CPUs and memory but those it keeps for the system (`CPUEfctv`, or
+`CPUSpecList`, and `MemSpecLimit`), and its GPUs of the member's
+`gpu-type`, or of any where it names none, but for what the partition
+allows a job of a node (`MaxCPUsPerNode`, `MaxMemPerNode`,
+`MaxMemPerCPU`). A job no node holds is `resources_exceed_member`, of
+the first of its CPUs, memory and GPUs that no node holds with those
+before it. Of any other member, Slurm is asked when it
 would start the job, as `sbatch --test-only` estimates it, with the
 options and the script the job would be submitted with: a job it would
 start within ten seconds starts now, and any other would queue. The ten

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,10 +13,11 @@ import (
 	"github.com/parallelworks/foundation/problem"
 
 	"github.com/parallelworks/meridian/backend"
+	"github.com/parallelworks/meridian/problems"
 )
 
-// maxEstimates is the most estimates the driver keeps: past it, those it
-// has, but those in flight, go.
+// maxEstimates is the most estimates the driver keeps: past it, those
+// that are past their while go, and then the oldest, but those in flight.
 const maxEstimates = 256
 
 // estimates are the scheduler's estimates of when it would start a job, by
@@ -56,15 +58,7 @@ func (e *estimates) get(ctx context.Context, key string, now func() time.Time, k
 		}
 	}
 	if entry == nil {
-		if len(e.m) >= maxEstimates {
-			for k, old := range e.m {
-				select {
-				case <-old.done:
-					delete(e.m, k)
-				default:
-				}
-			}
-		}
+		e.evict(now(), keep, failed)
 		entry = &estimateEntry{done: make(chan struct{})}
 		e.m[key] = entry
 		go func() {
@@ -88,6 +82,39 @@ func (e *estimates) get(ctx context.Context, key string, now func() time.Time, k
 	return entry.start, entry.err
 }
 
+// evict makes room for an estimate, where maxEstimates are kept: those
+// past their while, at now, go, and then the oldest, until there is room;
+// none in flight goes, as its callers wait for it. Its caller holds the
+// lock.
+func (e *estimates) evict(now time.Time, keep, failed time.Duration) {
+	if len(e.m) < maxEstimates {
+		return
+	}
+	type ended struct {
+		key string
+		at  time.Time
+	}
+	var done []ended
+	for k, entry := range e.m {
+		select {
+		case <-entry.done:
+			if now.Sub(entry.at) >= entry.keep(keep, failed) {
+				delete(e.m, k)
+			} else {
+				done = append(done, ended{k, entry.at})
+			}
+		default:
+		}
+	}
+	slices.SortFunc(done, func(a, b ended) int { return a.at.Compare(b.at) })
+	for _, old := range done {
+		if len(e.m) < maxEstimates {
+			return
+		}
+		delete(e.m, old.key)
+	}
+}
+
 // keep is how long the entry, which has ended, is kept: keep for an
 // estimate, a refusal or a problem, which another try won't change soon,
 // and failed for a failure that passes. Its caller holds the lock.
@@ -103,14 +130,16 @@ func (entry *estimateEntry) keep(keep, failed time.Duration) time.Duration {
 
 // estimateKey is what decides the scheduler's estimate of when it would
 // start job, of a member's settings s: what it submits the job with,
-// which its settings, its directives, its resources and its walltime
-// are, and nothing that differs from one of a member's jobs to another,
-// as its name and its directory.
-func estimateKey(job *Job) string {
+// which its settings, its directives, its resources and its walltime, as
+// it is asked for, rounded up to unit seconds, are, and nothing that
+// differs from one of a member's jobs to another, as its name and its
+// directory.
+func estimateKey(job *Job, unit int64) string {
 	s, r := job.Settings, job.Resources
+	unit = max(unit, 1)
 	parts := []string{
 		s.Partition, s.Account, s.QOS, s.Reservation, strconv.Itoa(s.Nodes), strconv.FormatBool(s.Exclusive), s.GPUType,
-		strconv.FormatInt(job.WalltimeSeconds, 10), strconv.FormatInt(r.MilliCPU, 10), strconv.FormatInt(r.Memory, 10), strconv.Itoa(r.GPU),
+		strconv.FormatInt((job.WalltimeSeconds+unit-1)/unit, 10), strconv.FormatInt(r.MilliCPU, 10), strconv.FormatInt(r.Memory, 10), strconv.Itoa(r.GPU),
 	}
 	for _, d := range s.Directives {
 		parts = append(parts, strings.Join(d.Args, "\x01"))
@@ -122,7 +151,7 @@ func estimateKey(job *Job) string {
 // for a while (estimates).
 func (d *Driver) estimate(ctx context.Context, job *Job) (time.Time, error) {
 	d.init()
-	return d.estimates.get(ctx, estimateKey(job), d.timing.now, d.timing.estimate, d.timing.failed, d.timing.refresh, func(ctx context.Context) (time.Time, error) {
+	return d.estimates.get(ctx, estimateKey(job, d.Scheduler.WalltimeUnit()), d.timing.now, d.timing.estimate, d.timing.failed, d.timing.refresh, func(ctx context.Context) (time.Time, error) {
 		return d.Scheduler.Estimate(ctx, job)
 	})
 }
@@ -143,48 +172,78 @@ func (d *Driver) partitionNodes(ctx context.Context, name string) ([]Node, error
 	})
 }
 
-// An offer is what a member offers a job of a resource, and whether it
-// is known: one that isn't, the scheduler decides.
-type offer struct {
-	value int64
-	known bool
-}
+// resourceNames are a job's resources, as resources_exceed_member names
+// them, in the order nodeProblem takes them.
+var resourceNames = [3]string{"cpu", "memory", "gpu"}
 
-// nodeOffers returns what the partition p's nodes offer a job of m, with
-// the settings s, of each resource, a node, as a job's cpu, memory and gpu
-// are a node's: the most any of them has, of CPUs as MilliCPU, of memory,
-// and of GPUs of s's GPU type, or of any where it names none, but for
-// what p allows a job of a node, MaxCPUsPerNode, MaxMemPerNode, and
-// MaxMemPerCPU of each CPU it allows. A resource a node doesn't say is
-// one the scheduler decides, as it is of a partition of no nodes.
-func nodeOffers(s *Settings, p Partition, nodes []Node) (cpu, memory, gpu offer) {
-	cpu, memory, gpu = offer{known: len(nodes) > 0}, offer{known: len(nodes) > 0}, offer{known: len(nodes) > 0}
+// nodeProblem returns resources_exceed_member, of m, where no node of the
+// partition p, of nodes, offers a job of m's settings s all that asks
+// asks of a node, of CPUs in thousandths, memory and GPUs, 0 for what it
+// doesn't ask, as a job's resources are each node's; or nil where one
+// does. A node offers its CPUs, but for MaxCPUsPerNode, its memory, but for
+// MaxMemPerNode, and MaxMemPerCPU of each CPU it offers, and its GPUs of
+// s's type, or of any where it names none; what it doesn't say is
+// unknown, and the scheduler decides it, as it does of a partition of no
+// nodes. A drained or down node counts, as one that comes back. The
+// resource named is the first, of cpu, memory and gpu, that no node
+// offers enough of with all of those before it, and its offer the most of
+// it such a node has.
+func nodeProblem(m *backend.Member, s *Settings, p Partition, nodes []Node, asks [3]int64) *problem.Problem {
+	if len(nodes) == 0 {
+		return nil
+	}
 	capped := func(v, limit int64) int64 {
 		if limit > 0 {
 			return min(v, limit)
 		}
 		return v
 	}
-	for _, n := range nodes {
+	type offer struct {
+		value [3]int64
+		known [3]bool
+	}
+	offers := make([]offer, len(nodes))
+	for i, n := range nodes {
 		cpus := capped(n.CPUs, p.MaxCPUsPerNode)
-		cpu.known = cpu.known && n.KnownCPUs
-		cpu.value = max(cpu.value, cpus*1000)
 		mem := capped(n.Memory, p.MaxMemPerNode)
 		if p.MaxMemPerCPU > 0 {
 			mem = min(mem, cpus*p.MaxMemPerCPU)
 		}
-		memory.known = memory.known && n.KnownMemory && (p.MaxMemPerCPU == 0 || n.KnownCPUs)
-		memory.value = max(memory.value, mem)
 		var gpus int64
-		for typ, count := range n.GPUs {
+		for typ, c := range n.GPUs {
 			if s.GPUType == "" || typ == s.GPUType {
-				gpus += count
+				gpus += c
 			}
 		}
-		gpu.known = gpu.known && n.KnownGPUs
-		gpu.value = max(gpu.value, gpus)
+		offers[i] = offer{
+			value: [3]int64{cpus * 1000, mem, gpus},
+			known: [3]bool{n.KnownCPUs, n.KnownMemory && (p.MaxMemPerCPU == 0 || n.KnownCPUs), n.KnownGPUs},
+		}
 	}
-	return cpu, memory, gpu
+	fits := func(o offer, r int) bool { return asks[r] == 0 || !o.known[r] || o.value[r] >= asks[r] }
+	for _, o := range offers {
+		if fits(o, 0) && fits(o, 1) && fits(o, 2) {
+			return nil
+		}
+	}
+	candidates := offers
+	for r := range asks {
+		var next []offer
+		for _, o := range candidates {
+			if fits(o, r) {
+				next = append(next, o)
+			}
+		}
+		if len(next) == 0 {
+			var most int64
+			for _, o := range candidates {
+				most = max(most, o.value[r])
+			}
+			return problems.ResourcesExceedMember.Problem(problems.Params{"member": m.Name, "resource": resourceNames[r], "asks": asks[r], "offers": most})
+		}
+		candidates = next
+	}
+	return nil
 }
 
 // estimateJob returns the job Place would submit for demand on m, of the

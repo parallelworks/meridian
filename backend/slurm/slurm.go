@@ -77,7 +77,7 @@ func (s *Scheduler) Config() string {
 
 // The commands the backend runs: sacct only where the cluster keeps
 // accounting.
-var commands = []string{"sbatch", "squeue", "scancel", "scontrol", "sinfo"}
+var commands = []string{"sbatch", "squeue", "scancel", "scontrol"}
 
 // command returns the absolute path of the command name, without symbolic
 // links, as the PATH of s's environment finds it, once it has checked that
@@ -462,47 +462,100 @@ func duration(s string) (int64, bool) {
 	return days*86400 + total, true
 }
 
-// Nodes asks sinfo what each node of the partition named has, a line of
-// its own each (--Node): its CPUs, its memory, in megabytes, and its gres
-// (testdata's 20a). sinfo refuses --all with --partition, and lists a
-// hidden partition's nodes, and a down one's, where it is named; and
-// nothing of a partition there isn't (20b–20e).
+// Nodes asks scontrol, of every node, those of the partition named, and
+// what each has (parseNodes): one command, of every node, as the
+// partitions a node is of are among what it shows, a hidden one's with
+// --all (testdata's 36, 36b). sinfo's CPUs and memory leave out nothing
+// a node keeps for the system (51), which Slurm gives no job (52, 54).
 func (s *Scheduler) Nodes(ctx context.Context, partition string) ([]batch.Node, error) {
 	if !namePattern.MatchString(partition) {
 		return nil, fmt.Errorf("slurm: %q isn't a partition's name", partition)
 	}
-	out, err := s.query(ctx, "sinfo", []string{"--noheader", "--Node", "--partition=" + partition, "--format=%N|%c|%m|%G"})
+	out, err := s.query(ctx, "scontrol", []string{"--all", "--oneliner", "show", "node"})
 	if err != nil {
 		return nil, err
 	}
-	return parseNodes(out), nil
+	return parseNodes(out, partition), nil
 }
 
-// parseNodes reads sinfo --Node --format='%N|%c|%m|%G': a node's name, its
-// CPUs, its memory, in megabytes, and its gres, as gpu:tesla:2 or
-// gpu:2(S:0-1), each separated by a comma, or (null) for none. A count
-// that can't be read is unknown, as are a node's GPUs where one of its
-// gpu gres can't be read.
-func parseNodes(out string) []batch.Node {
+// parseNodes reads scontrol --oneliner show node's output, a line of
+// Key=Value fields for each node, the first of each key counting, as a
+// node's Reason, later, can hold text of any kind; and returns what each
+// of the partition named has (21, 36, 50): its CPUs, CPUEfctv, of 23.02
+// and later, or else CPUTot but those of CPUSpecList, which are kept for
+// the system; its memory, RealMemory, in megabytes, but MemSpecLimit,
+// which is kept for the system; and its GPUs, of Gres, as gpu:tesla:2 or
+// gpu:2(S:0-1), each separated by a comma, or (null) for none. What
+// can't be read is unknown, as a node's GPUs where one of its gpu gres
+// can't be.
+func parseNodes(out, partition string) []batch.Node {
 	var nodes []batch.Node
 	for line := range strings.Lines(out) {
-		f := strings.Split(strings.TrimSpace(line), "|")
-		if len(f) != 4 {
+		fields := map[string]string{}
+		for f := range strings.FieldsSeq(line) {
+			if k, v, ok := strings.Cut(f, "="); ok {
+				if _, seen := fields[k]; !seen {
+					fields[k] = v
+				}
+			}
+		}
+		if fields["NodeName"] == "" || !slices.Contains(strings.Split(fields["Partitions"], ","), partition) {
 			continue
 		}
 		var n batch.Node
-		cpus, err1 := strconv.ParseInt(f[1], 10, 64)
-		mem, err2 := strconv.ParseInt(f[2], 10, 64)
-		n.CPUs, n.KnownCPUs = cpus, err1 == nil && cpus > 0
-		n.Memory, n.KnownMemory = mem<<20, err2 == nil && mem > 0 && mem < 1<<43
-		n.GPUs, n.KnownGPUs = gpus(f[3])
+		cpus, known := count(fields["CPUEfctv"])
+		if _, ok := fields["CPUEfctv"]; !ok {
+			cpus, known = count(fields["CPUTot"])
+			if spec, ok := fields["CPUSpecList"]; ok && spec != "(null)" {
+				kept, ok := listed(spec)
+				cpus, known = cpus-kept, known && ok
+			} else if fields["CoreSpecCount"] != "" && fields["CoreSpecCount"] != "0" {
+				known = false
+			}
+		}
+		n.CPUs, n.KnownCPUs = cpus, known && cpus > 0
+		mem, known := count(fields["RealMemory"])
+		if spec, ok := fields["MemSpecLimit"]; ok {
+			kept, ok := count(spec)
+			mem, known = mem-kept, known && ok
+		}
+		n.Memory, n.KnownMemory = mem<<20, known && mem > 0 && mem < 1<<43
+		if gres, ok := fields["Gres"]; ok {
+			n.GPUs, n.KnownGPUs = gpus(gres)
+		}
 		nodes = append(nodes, n)
 	}
 	return nodes
 }
 
-// gpus reads a node's gres, as sinfo's %G shows it, and returns its GPUs
-// by type, "" for those without one, and whether it could read them all.
+// count reads a count of scontrol's, and whether it could.
+func count(s string) (int64, bool) {
+	n, err := strconv.ParseInt(s, 10, 64)
+	return n, err == nil && n >= 0
+}
+
+// listed returns how many CPUs a list of their IDs names, as scontrol's
+// CPUSpecList shows it, as 1 or 0-1,4, and whether it could read it.
+func listed(s string) (int64, bool) {
+	var total int64
+	for r := range strings.SplitSeq(s, ",") {
+		lo, hi, isRange := strings.Cut(r, "-")
+		if !isRange {
+			hi = lo
+		}
+		a, ok1 := count(lo)
+		b, ok2 := count(hi)
+		if !ok1 || !ok2 || b < a {
+			return 0, false
+		}
+		total += b - a + 1
+	}
+	return total, true
+}
+
+// gpus reads a node's gres, as scontrol's Gres shows it, and returns its
+// GPUs by type, "" for those without one, and whether it could read them
+// all.
 func gpus(gres string) (map[string]int64, bool) {
 	out := map[string]int64{}
 	if gres == "(null)" || gres == "" {

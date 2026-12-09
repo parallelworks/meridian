@@ -52,7 +52,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -754,38 +753,30 @@ func (d *Driver) probe(ctx context.Context, m *backend.Member, demand backend.De
 
 // offers returns resources_exceed_member where a job that asks for r
 // asks for more of a resource than m offers a node: what m declares, or
-// else what its partition p's nodes offer (nodeOffers), which it asks the
-// scheduler for only where the job asks for what m doesn't declare; or
-// nil where it doesn't.
+// else what one node of its partition p offers of all the job asks of
+// what m doesn't declare (nodeProblem), which it asks the scheduler for
+// only where the job asks for what m doesn't declare; or nil where it
+// doesn't.
 func (d *Driver) offers(ctx context.Context, m *backend.Member, s *Settings, p Partition, r backend.Resources) (*problem.Problem, error) {
-	type ask struct {
-		name     string
-		asks     int64
-		declared int64
-	}
-	asks := []ask{
-		{"cpu", r.MilliCPU, m.Resources.MilliCPU},
-		{"memory", r.Memory, m.Resources.Memory},
-		{"gpu", int64(r.GPU), int64(m.Resources.GPU)},
-	}
-	var nodes [3]offer
-	if slices.ContainsFunc(asks, func(a ask) bool { return a.asks > 0 && a.declared == 0 }) {
-		ns, err := d.partitionNodes(ctx, p.Name)
-		if err != nil {
-			return nil, err
-		}
-		nodes[0], nodes[1], nodes[2] = nodeOffers(s, p, ns)
-	}
-	for i, a := range asks {
-		o := nodes[i]
-		if a.declared > 0 {
-			o = offer{value: a.declared, known: true}
-		}
-		if a.asks > 0 && o.known && a.asks > o.value {
-			return problems.ResourcesExceedMember.Problem(problems.Params{"member": m.Name, "resource": a.name, "asks": a.asks, "offers": o.value}), nil
+	asks := [3]int64{r.MilliCPU, r.Memory, int64(r.GPU)}
+	declared := [3]int64{m.Resources.MilliCPU, m.Resources.Memory, int64(m.Resources.GPU)}
+	var undeclared [3]int64
+	for i := range asks {
+		switch {
+		case declared[i] > 0 && asks[i] > declared[i]:
+			return problems.ResourcesExceedMember.Problem(problems.Params{"member": m.Name, "resource": resourceNames[i], "asks": asks[i], "offers": declared[i]}), nil
+		case declared[i] == 0:
+			undeclared[i] = asks[i]
 		}
 	}
-	return nil, nil
+	if undeclared == ([3]int64{}) {
+		return nil, nil
+	}
+	nodes, err := d.partitionNodes(ctx, p.Name)
+	if err != nil {
+		return nil, err
+	}
+	return nodeProblem(m, s, p, nodes, undeclared), nil
 }
 
 // conflict returns scheduler_directive_conflict for the first of m's

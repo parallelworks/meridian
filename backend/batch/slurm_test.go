@@ -463,7 +463,44 @@ func TestSlurmProbe(t *testing.T) {
 	if got := kindtest.Want(t, fit.Problem, problems.ResourcesExceedMember); got.Params["offers"] != int64(2000) {
 		t.Errorf("params %v", got.Params)
 	}
-	if got := c.Calls(t, "sinfo"); len(got) != 1 || !slices.Equal(got[0], []string{"--noheader", "--Node", "--partition=debug", "--format=%N|%c|%m|%G"}) {
-		t.Errorf("sinfo was called with %q", got)
+	nodes := 0
+	for _, args := range c.Calls(t, "scontrol") {
+		if slices.Equal(args, []string{"--all", "--oneliner", "show", "node"}) {
+			nodes++
+		}
+	}
+	if nodes != 1 {
+		t.Errorf("scontrol show node was asked %d times", nodes)
+	}
+	// A job fits a node that has all it asks, but for what the node keeps
+	// for the system.
+	d, _, _ = slurmDriver(t, func(s *schedtest.State) {
+		s.Partitions[0].Nodes = []schedtest.Node{
+			{Name: "n1", CPUs: "8", CPUEfctv: "6", Memory: "1000"},
+			{Name: "n2", CPUs: "2", Memory: "64000", MemSpecLimit: "4000"},
+		}
+	})
+	for _, tc := range []struct {
+		asks     backend.Resources
+		resource string
+		offers   int64
+	}{
+		{asks: backend.Resources{MilliCPU: 6000, Memory: 1000 << 20}},
+		{asks: backend.Resources{MilliCPU: 2000, Memory: 60000 << 20}},
+		{asks: backend.Resources{MilliCPU: 7000}, resource: "cpu", offers: 6000},
+		{asks: backend.Resources{Memory: 60001 << 20}, resource: "memory", offers: 60000 << 20},
+		{asks: backend.Resources{MilliCPU: 3000, Memory: 2000 << 20}, resource: "memory", offers: 1000 << 20},
+	} {
+		fit, err := d.Probe(t.Context(), member, backend.Demand{Resources: tc.asks})
+		switch {
+		case err != nil:
+			t.Fatal(err)
+		case tc.resource == "" && fit.Problem != nil:
+			t.Errorf("%+v: %v", tc.asks, fit.Problem)
+		case tc.resource != "":
+			if got := kindtest.Want(t, fit.Problem, problems.ResourcesExceedMember); got.Params["resource"] != tc.resource || got.Params["offers"] != tc.offers {
+				t.Errorf("%+v: params %v", tc.asks, got.Params)
+			}
+		}
 	}
 }

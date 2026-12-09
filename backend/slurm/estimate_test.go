@@ -223,26 +223,39 @@ func TestEstimate(t *testing.T) {
 	kindtest.Want(t, err, problems.SchedulerClusterVariable)
 }
 
-// TestFixtureNodes checks what Nodes reads of sinfo --Node, of a
-// partition, a hidden one, a down one, and one there isn't (20a–20e); and
-// a partition's caps, as scontrol shows them (20g).
+// TestFixtureNodes checks what Nodes reads of scontrol --all --oneliner
+// show node, in every release: n1, of the debug partition, a hidden one,
+// hidden, and a down one, down, drained or not (21, 36), of two CPUs, its
+// memory and two GPUs of the type tesla; but for what it keeps for the
+// system, a CPU and 200 megabytes (50), which sinfo shows it with all the
+// same (51); nothing of a partition it isn't of, or of a hidden one,
+// without --all (36b); and a partition's caps, as scontrol shows them
+// (20g).
 func TestFixtureNodes(t *testing.T) {
 	t.Parallel()
 	n1 := batch.Node{CPUs: 2, Memory: 1000 << 20, GPUs: map[string]int64{"tesla": 2}, KnownCPUs: true, KnownMemory: true, KnownGPUs: true}
+	spec := n1
+	spec.CPUs, spec.Memory = 1, 800<<20
 	for _, release := range releases {
-		for _, name := range []string{"20a-sinfo-nodes", "20b-sinfo-nodes-hidden", "20d-sinfo-nodes-down"} {
+		for name, want := range map[string]batch.Node{"21-scontrol-show-node-drained": n1, "36-scontrol-show-node": n1, "50-scontrol-show-node-spec": spec} {
 			out, _, code := captured(t, release, name)
-			if got := parseNodes(out); code != 0 || len(got) != 1 || !nodeEqual(got[0], n1) {
-				t.Errorf("%s %s: %+v", release, name, got)
+			for _, partition := range []string{"debug", "hidden", "down"} {
+				if got := parseNodes(out, partition); code != 0 || len(got) != 1 || !nodeEqual(got[0], want) {
+					t.Errorf("%s %s, of %s: %+v, want %+v", release, name, partition, got, want)
+				}
+			}
+			if got := parseNodes(out, "gpu"); len(got) != 0 {
+				t.Errorf("%s %s, of a partition it isn't of: %+v", release, name, got)
 			}
 		}
-		if out, _, code := captured(t, release, "20e-sinfo-nodes-nosuch"); code != 0 || len(parseNodes(out)) != 0 {
-			t.Errorf("%s: a partition there isn't: %d, %q", release, code, out)
+		out, _, _ := captured(t, release, "36b-scontrol-show-node-not-all")
+		if got := parseNodes(out, "hidden"); len(got) != 0 {
+			t.Errorf("%s: a hidden partition's nodes, without --all: %+v", release, got)
 		}
-		if _, stderr, code := captured(t, release, "20c-sinfo-nodes-all"); code == 0 || !strings.Contains(stderr, "Conflicting options") {
-			t.Errorf("%s: --all with --partition: %d, %q", release, code, stderr)
+		if out, _, _ := captured(t, release, "51-sinfo-nodes-spec"); !strings.HasPrefix(out, "n1|2|1000|") {
+			t.Errorf("%s: sinfo of a node that keeps a CPU and memory: %q", release, out)
 		}
-		out, _, _ := captured(t, release, "20g-scontrol-show-partition-caps")
+		out, _, _ = captured(t, release, "20g-scontrol-show-partition-caps")
 		caps := map[string][3]int64{}
 		for _, p := range parsePartitions(out) {
 			caps[p.Name] = [3]int64{p.MaxCPUsPerNode, p.MaxMemPerNode, p.MaxMemPerCPU}
@@ -262,47 +275,55 @@ func nodeEqual(a, b batch.Node) bool {
 
 // TestParseNodes checks what parseNodes reads of each node's line: gres
 // of a type, or none, of the sockets they are on, several, and others than
-// GPUs; and a count it can't read, which is unknown.
+// GPUs; CPUs kept for the system, by CPUEfctv, or else CPUSpecList, of
+// 21.08, and unknown where neither says how many; a key a later field
+// holds, as a Reason can, which doesn't count; and a count it can't read,
+// which is unknown.
 func TestParseNodes(t *testing.T) {
 	t.Parallel()
+	const of = " Partitions=p,q"
 	for line, want := range map[string]batch.Node{
-		"n1|64|256000|(null)":                          {CPUs: 64, Memory: 256000 << 20, GPUs: map[string]int64{}, KnownCPUs: true, KnownMemory: true, KnownGPUs: true},
-		"n2|8|1000|gpu:2(S:0-1)":                       {CPUs: 8, Memory: 1000 << 20, GPUs: map[string]int64{"": 2}, KnownCPUs: true, KnownMemory: true, KnownGPUs: true},
-		"n3|8|1000|gpu:a100:4(S:0),gpu:v100:2,shard:8": {CPUs: 8, Memory: 1000 << 20, GPUs: map[string]int64{"a100": 4, "v100": 2}, KnownCPUs: true, KnownMemory: true, KnownGPUs: true},
-		"n4|8+|N/A|gpu:a100:1K":                        {},
-		"n5|2|1000|gpu:a:b:2":                          {CPUs: 2, Memory: 1000 << 20, KnownCPUs: true, KnownMemory: true},
+		"NodeName=n1 CPUTot=64 RealMemory=256000 Gres=(null)" + of:                          {CPUs: 64, Memory: 256000 << 20, GPUs: map[string]int64{}, KnownCPUs: true, KnownMemory: true, KnownGPUs: true},
+		"NodeName=n2 CPUEfctv=6 CPUTot=8 RealMemory=1000 Gres=gpu:2(S:0-1)" + of:            {CPUs: 6, Memory: 1000 << 20, GPUs: map[string]int64{"": 2}, KnownCPUs: true, KnownMemory: true, KnownGPUs: true},
+		"NodeName=n3 CPUTot=8 RealMemory=1000 Gres=gpu:a100:4(S:0),gpu:v100:2,shard:8" + of: {CPUs: 8, Memory: 1000 << 20, GPUs: map[string]int64{"a100": 4, "v100": 2}, KnownCPUs: true, KnownMemory: true, KnownGPUs: true},
+		"NodeName=n4 CPUTot=8 CoreSpecCount=2 CPUSpecList=0-1,6 RealMemory=1000 MemSpecLimit=100 Gres=(null)" + of: {
+			CPUs: 5, Memory: 900 << 20, GPUs: map[string]int64{}, KnownCPUs: true, KnownMemory: true, KnownGPUs: true,
+		},
+		"NodeName=n5 CPUTot=8 CoreSpecCount=2 RealMemory=1000 Gres=(null)" + of:             {CPUs: 8, Memory: 1000 << 20, GPUs: map[string]int64{}, KnownMemory: true, KnownGPUs: true},
+		"NodeName=n6 CPUTot=N/A RealMemory=x Gres=gpu:a100:1K" + of:                         {},
+		"NodeName=n7 CPUTot=2 RealMemory=1000 Gres=gpu:a:b:2" + of + " Reason=Partitions=x": {CPUs: 2, Memory: 1000 << 20, KnownCPUs: true, KnownMemory: true},
 	} {
-		got := parseNodes(line + "\n")
+		got := parseNodes(line+"\n", "q")
 		if len(got) != 1 || !nodeEqual(got[0], want) {
 			t.Errorf("%q: %+v, want %+v", line, got, want)
 		}
 	}
-	if got := parseNodes("n1|2|1000\n\nx\n"); len(got) != 0 {
-		t.Errorf("lines of other fields: %+v", got)
+	if got := parseNodes("NodeName=n1 CPUTot=2 Partitions=other Reason=Partitions=q\nNo nodes in the system\n", "q"); len(got) != 0 {
+		t.Errorf("of another partition: %+v", got)
 	}
 }
 
-// TestNodes checks sinfo's arguments, and that a partition's name that
-// isn't one isn't given to it.
+// TestNodes checks scontrol's arguments, what Nodes reads of the fake's
+// nodes, and that a partition's name that isn't one isn't given to it.
 func TestNodes(t *testing.T) {
 	t.Parallel()
 	s, c := newScheduler(t, func(st *schedtest.State) {
-		st.Partitions[0].Nodes = []schedtest.Node{{Name: "n1", CPUs: "4", Memory: "8000", Gres: "gpu:a100:2"}, {Name: "n2", CPUs: "2", Memory: "4000"}}
+		st.Partitions[0].Nodes = []schedtest.Node{{Name: "n1", CPUs: "4", Memory: "8000", Gres: "gpu:a100:2"}, {Name: "n2", CPUs: "2", Memory: "4000", MemSpecLimit: "500"}}
 	})
 	got, err := s.Nodes(t.Context(), "debug")
-	if err != nil || len(got) != 2 || got[0].CPUs != 4 || got[0].GPUs["a100"] != 2 || got[1].Memory != 4000<<20 {
+	if err != nil || len(got) != 2 || got[0].CPUs != 4 || got[0].GPUs["a100"] != 2 || got[1].Memory != 3500<<20 {
 		t.Errorf("Nodes: %+v, %v", got, err)
 	}
-	if calls := c.Calls(t, "sinfo"); len(calls) != 1 || !slices.Equal(calls[0], []string{"--noheader", "--Node", "--partition=debug", "--format=%N|%c|%m|%G"}) {
-		t.Errorf("sinfo was called with %q", calls)
+	if calls := c.Calls(t, "scontrol"); len(calls) != 1 || !slices.Equal(calls[0], []string{"--all", "--oneliner", "show", "node"}) {
+		t.Errorf("scontrol was called with %q", calls)
 	}
-	// A list, which sbatch would read as several, never reaches it.
+	// A list, which no partition's name is, is never asked of.
 	for _, name := range []string{"", "a,b", "a b"} {
 		if _, err := s.Nodes(t.Context(), name); err == nil {
 			t.Errorf("Nodes(%q)", name)
 		}
 	}
-	if n := len(c.Calls(t, "sinfo")); n != 1 {
-		t.Errorf("sinfo was called %d times", n)
+	if n := len(c.Calls(t, "scontrol")); n != 1 {
+		t.Errorf("scontrol was called %d times", n)
 	}
 }

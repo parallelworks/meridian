@@ -1,6 +1,6 @@
 // Package schedtest is a fake Slurm cluster for tests: the test binary,
 // run again under the names of Slurm's commands (sbatch, squeue, sacct,
-// scancel, scontrol and sinfo) through symbolic links in a directory a
+// scancel and scontrol) through symbolic links in a directory a
 // test puts first on the PATH it gives them, acts on a cluster kept in a
 // JSON file, under a lock. Its sbatch really runs a job's script, detached,
 // as Slurm's slurmstepd would, with SLURM_JOB_ID and the rest set; and a
@@ -38,7 +38,7 @@ const EnvState = "SCHEDTEST_STATE"
 const envStepd = "SCHEDTEST_STEPD"
 
 // Commands are the commands the fake has.
-var Commands = []string{"sbatch", "squeue", "sacct", "scancel", "scontrol", "sinfo"}
+var Commands = []string{"sbatch", "squeue", "sacct", "scancel", "scontrol"}
 
 // A State is a cluster.
 type State struct {
@@ -112,13 +112,18 @@ type Partition struct {
 	Nodes []Node `json:"nodes,omitempty"`
 }
 
-// A Node is a node of a partition's, as sinfo shows it: its CPUs, its
-// memory, in megabytes, and its gres, as gpu:tesla:2, or (null) for "".
+// A Node is a node of a partition's, as scontrol show node shows it: its
+// CPUs, CPUTot, and those but what it keeps for the system, CPUEfctv, or
+// CPUTot's for ""; its memory, RealMemory, in megabytes, and what it keeps
+// of it, MemSpecLimit, not shown for ""; and its gres, as gpu:tesla:2, or
+// (null) for "".
 type Node struct {
-	Name   string `json:"name"`
-	CPUs   string `json:"cpus"`
-	Memory string `json:"memory"`
-	Gres   string `json:"gres,omitzero"`
+	Name         string `json:"name"`
+	CPUs         string `json:"cpus"`
+	CPUEfctv     string `json:"cpuEfctv,omitzero"`
+	Memory       string `json:"memory"`
+	MemSpecLimit string `json:"memSpecLimit,omitzero"`
+	Gres         string `json:"gres,omitzero"`
 }
 
 // A Job is a job of the cluster's.

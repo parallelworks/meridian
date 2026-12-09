@@ -147,17 +147,21 @@ func TestProbeEstimateKept(t *testing.T) {
 	asked(2)
 	probe(testMember, backend.Demand{Resources: backend.Resources{MilliCPU: 1000}, TimeoutSeconds: 120})
 	asked(3)
-	probe(&backend.Member{Name: "m", Settings: jsontext.Value(`{"partition":"debug","walltime":600}`)}, demand)
+	// 121 and 122 seconds, and the margin, ask for the same 8 minutes.
+	probe(testMember, backend.Demand{Resources: backend.Resources{MilliCPU: 1000}, TimeoutSeconds: 121})
+	probe(testMember, backend.Demand{Resources: backend.Resources{MilliCPU: 1000}, TimeoutSeconds: 122})
 	asked(4)
+	probe(&backend.Member{Name: "m", Settings: jsontext.Value(`{"partition":"debug","walltime":600}`)}, demand)
+	asked(5)
 	// Another member of the same settings asks nothing.
 	probe(&backend.Member{Name: "other", Settings: jsontext.Value(`{"partition":"debug"}`)}, demand)
-	asked(4)
+	asked(5)
 	clock.advance(29 * time.Second)
 	probe(testMember, demand)
-	asked(4)
+	asked(5)
 	clock.advance(time.Second)
 	probe(testMember, demand)
-	asked(5)
+	asked(6)
 
 	f.mu.Lock()
 	f.estimateErr = errors.New("busy")
@@ -168,7 +172,7 @@ func TestProbeEstimateKept(t *testing.T) {
 			t.Error("a busy controller's failure isn't kept")
 		}
 	}
-	asked(6)
+	asked(7)
 	f.mu.Lock()
 	f.estimateErr = &Rejected{Said: "no"}
 	f.mu.Unlock()
@@ -176,7 +180,7 @@ func TestProbeEstimateKept(t *testing.T) {
 	for range 2 {
 		kindtest.Want(t, probe(testMember, demand).Problem, problems.SchedulerRejected)
 	}
-	asked(7)
+	asked(8)
 	f.mu.Lock()
 	f.estimateErr = nil
 	f.mu.Unlock()
@@ -186,7 +190,7 @@ func TestProbeEstimateKept(t *testing.T) {
 	if fit := probe(testMember, demand); fit.Problem != nil {
 		t.Errorf("after the refusal's 30 seconds: %+v", fit)
 	}
-	asked(8)
+	asked(9)
 
 	// Callers that ask at once share one try.
 	f.mu.Lock()
@@ -201,7 +205,7 @@ func TestProbeEstimateKept(t *testing.T) {
 		f.mu.Lock()
 		n := len(f.estimated)
 		f.mu.Unlock()
-		if n == 9 {
+		if n >= 10 {
 			break
 		}
 		time.Sleep(time.Millisecond) //nolint:forbidigo // the try in flight, which nothing signals
@@ -209,20 +213,53 @@ func TestProbeEstimateKept(t *testing.T) {
 	time.Sleep(10 * time.Millisecond) //nolint:forbidigo // time for the others to ask, were they to
 	close(f.estimateHold)
 	wg.Wait()
-	asked(9)
+	asked(10)
 }
 
 // TestEstimatesBounded checks that the estimates kept are at most
-// maxEstimates, those in flight aside.
+// maxEstimates: past it, those past their while go first, and then the
+// oldest, one at a time, so that a fresh one, as one the coordinator's
+// second look needs, stays.
 func TestEstimatesBounded(t *testing.T) {
 	t.Parallel()
 	var e estimates
 	e.m = map[string]*estimateEntry{}
-	for i := range 3 * maxEstimates {
-		_, _ = e.get(t.Context(), strconv.Itoa(i), time.Now, time.Hour, time.Hour, time.Minute, func(context.Context) (time.Time, error) { return time.Now(), nil })
+	at := time.Unix(1_800_000_000, 0)
+	now := func() time.Time { return at }
+	fetched := 0
+	get := func(key string, keep time.Duration) {
+		t.Helper()
+		_, _ = e.get(t.Context(), key, now, keep, keep, time.Minute, func(context.Context) (time.Time, error) { fetched++; return at, nil })
 		if len(e.m) > maxEstimates {
 			t.Fatalf("%d estimates are kept", len(e.m))
 		}
+	}
+	for i := range maxEstimates {
+		get(strconv.Itoa(i), time.Hour)
+		at = at.Add(time.Second)
+	}
+	get("new", time.Hour)
+	if _, ok := e.m["0"]; ok {
+		t.Error("the oldest estimate is kept")
+	}
+	if len(e.m) != maxEstimates {
+		t.Errorf("%d estimates are kept, want %d: only the oldest goes", len(e.m), maxEstimates)
+	}
+	fetched = 0
+	get(strconv.Itoa(maxEstimates-1), time.Hour)
+	if fetched != 0 {
+		t.Error("the newest estimate but one was asked again")
+	}
+	// Those past their while go first.
+	at = at.Add(time.Hour - 10*time.Second)
+	get("newer", time.Hour)
+	if len(e.m) > 12 {
+		t.Errorf("%d estimates are kept: those past their while stay", len(e.m))
+	}
+	fetched = 0
+	get("new", time.Hour)
+	if fetched != 0 {
+		t.Error("a fresh estimate went")
 	}
 }
 
@@ -261,6 +298,9 @@ func TestProbeOffers(t *testing.T) {
 		{name: "memory capped by cpu", part: Partition{MaxMemPerCPU: 1 << 30, MaxCPUsPerNode: 4}, asks: backend.Resources{Memory: 4<<30 + 1}, resource: "memory", offers: 4 << 30},
 		{name: "declared wins", declared: backend.Resources{MilliCPU: 64000}, asks: backend.Resources{MilliCPU: 64000}},
 		{name: "declared less", declared: backend.Resources{GPU: 1}, asks: backend.Resources{GPU: 2}, resource: "gpu", offers: 1},
+		// The CPUs of the first node, the memory of the second: neither
+		// holds both.
+		{name: "cpu and memory of two nodes", asks: backend.Resources{MilliCPU: 8000, Memory: 64 << 30}, resource: "memory", offers: 32 << 30},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -312,20 +352,46 @@ func TestProbeOffers(t *testing.T) {
 	}
 }
 
-// TestNodeOffers checks what a partition's nodes offer where one of them
-// doesn't say what it has, or there are none: the scheduler decides.
-func TestNodeOffers(t *testing.T) {
+// TestNodeProblem checks that a job fits only a node that offers all it
+// asks at once: of a node of 2 CPUs and much memory, and one of 4 CPUs and
+// little, 4 CPUs and much memory is resources_exceed_member, naming the
+// first resource, of cpu, memory and gpu, no node offers with those before
+// it; that what a node doesn't say, the scheduler decides; and that a
+// partition of no nodes offers what the scheduler decides.
+func TestNodeProblem(t *testing.T) {
 	t.Parallel()
-	known := Node{CPUs: 2, Memory: 1 << 30, KnownCPUs: true, KnownMemory: true, KnownGPUs: true}
-	cpu, memory, gpu := nodeOffers(&Settings{}, Partition{}, []Node{known, {CPUs: 64, Memory: 1, KnownMemory: true, KnownGPUs: true}})
-	if cpu.known || !memory.known || memory.value != 1<<30 || !gpu.known || gpu.value != 0 {
-		t.Errorf("a node whose CPUs aren't known: %+v, %+v, %+v", cpu, memory, gpu)
+	m := &backend.Member{Name: "m"}
+	node := func(cpus, memory int64, gpus map[string]int64) Node {
+		return Node{CPUs: cpus, Memory: memory, GPUs: gpus, KnownCPUs: true, KnownMemory: true, KnownGPUs: true}
 	}
-	cpu, memory, gpu = nodeOffers(&Settings{}, Partition{MaxMemPerCPU: 1}, []Node{{Memory: 1 << 30, KnownMemory: true}})
-	if cpu.known || memory.known || gpu.known {
-		t.Errorf("a partition that caps memory by CPUs, a node whose CPUs aren't known: %+v, %+v, %+v", cpu, memory, gpu)
-	}
-	if cpu, memory, gpu := nodeOffers(&Settings{}, Partition{}, nil); cpu.known || memory.known || gpu.known {
-		t.Errorf("no nodes: %+v, %+v, %+v", cpu, memory, gpu)
+	nodes := []Node{node(2, 57968<<20, nil), node(4, 1000<<20, map[string]int64{"a100": 2})}
+	for _, tc := range []struct {
+		name     string
+		gpuType  string
+		nodes    []Node
+		asks     [3]int64
+		resource string
+		offers   int64
+	}{
+		{name: "the first node", nodes: nodes, asks: [3]int64{2000, 2000 << 20, 0}},
+		{name: "the second node", nodes: nodes, asks: [3]int64{4000, 1000 << 20, 2}},
+		{name: "none holds both", nodes: nodes, asks: [3]int64{4000, 2000 << 20, 0}, resource: "memory", offers: 1000 << 20},
+		{name: "none holds the cpus", nodes: nodes, asks: [3]int64{5000, 0, 0}, resource: "cpu", offers: 4000},
+		{name: "none holds the gpus with the memory", nodes: nodes, asks: [3]int64{0, 2000 << 20, 1}, resource: "gpu", offers: 0},
+		{name: "of the member's type", gpuType: "v100", nodes: nodes, asks: [3]int64{0, 0, 1}, resource: "gpu", offers: 0},
+		{name: "memory unknown", nodes: []Node{node(2, 0, nil), {CPUs: 4, KnownCPUs: true, KnownGPUs: true}}, asks: [3]int64{4000, 2000 << 20, 0}},
+		{name: "no nodes", asks: [3]int64{64000, 0, 0}},
+	} {
+		got := nodeProblem(m, &Settings{GPUType: tc.gpuType}, Partition{}, tc.nodes, tc.asks)
+		if tc.resource == "" {
+			if got != nil {
+				t.Errorf("%s: %v", tc.name, got)
+			}
+			continue
+		}
+		p := kindtest.Want(t, got, problems.ResourcesExceedMember)
+		if p.Params["resource"] != tc.resource || p.Params["offers"] != tc.offers {
+			t.Errorf("%s: params %v, want %s offering %d", tc.name, p.Params, tc.resource, tc.offers)
+		}
 	}
 }

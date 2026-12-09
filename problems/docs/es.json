@@ -3215,7 +3215,7 @@
   },
   "scheduler_command_missing": {
     "title": "Comando del planificador que no se encuentra",
-    "why": "Meridian coloca, envía, consulta y cancela los trabajos de un miembro con los propios comandos del planificador en el nodo de acceso: sbatch, squeue, scancel, scontrol y sinfo, y sacct donde el clúster lleva contabilidad. Ejecuta cada uno por su ruta absoluta, como lo encuentra el PATH con el que se ejecuta, y este no está allí. Una sesión que no es un shell de inicio de sesión, como la que inicia un servicio, puede no tener lo que los archivos de inicio del clúster, o sus módulos, añaden al PATH.",
+    "why": "Meridian coloca, envía, consulta y cancela los trabajos de un miembro con los propios comandos del planificador en el nodo de acceso: sbatch, squeue, scancel y scontrol, y sacct donde el clúster lleva contabilidad. Ejecuta cada uno por su ruta absoluta, como lo encuentra el PATH con el que se ejecuta, y este no está allí. Una sesión que no es un shell de inicio de sesión, como la que inicia un servicio, puede no tener lo que los archivos de inicio del clúster, o sus módulos, añaden al PATH.",
     "fix": [
       "Ejecuta Meridian donde el PATH tenga los comandos del planificador: después de que se ejecuten los archivos de inicio del clúster, o después de module load slurm."
     ]
