@@ -110,9 +110,11 @@ test-openssh: ## Run the ssh backend's tests against OpenSSH's sshd, which SSHD 
 # Slurm cluster: Ubuntu 24.04's Slurm 23.11, one node, n1, in a container
 # of the image internal/slurmtest/testdata's Dockerfile describes, built
 # here, or taken as it is already loaded where SLURM_IMAGE_BUILT is 1, as
-# CI loads it from its cache, and set up by its entrypoint.sh, which runs
-# from the repository mounted in the container, so that a change to it
-# needs no new image. The container is privileged, in a cgroup namespace of
+# CI loads it from its cache, and set up by its entrypoint.sh, which bash
+# runs from the repository mounted in the container, so that a change to
+# it needs no new image. The image is built from the Dockerfile alone,
+# with no context, so that it can hold nothing else of the repository's,
+# which CI's cache, keyed by the Dockerfile, would miss. The container is privileged, in a cgroup namespace of
 # its own, so that Slurm can limit each job's memory in a cgroup of its
 # own, as the out-of-memory test needs. The tests' binaries are built
 # here, as this user, and run in the container as its user alice, who has
@@ -146,8 +148,8 @@ test-slurm: ## Run the slurm backend's tests against a real Slurm cluster, in Do
 	case "$(SLURM_ACCOUNTING)" in 0|1) ;; *) echo "test-slurm: SLURM_ACCOUNTING is 0 or 1, not $(SLURM_ACCOUNTING)"; exit 1;; esac && \
 	image=$(SLURM_IMAGE) && \
 	if [ "$(SLURM_IMAGE_BUILT)" != 1 ]; then \
-		echo "docker build -t $(SLURM_IMAGE) internal/slurmtest/testdata"; \
-		image=$$($(DOCKER) build -q -t $(SLURM_IMAGE) internal/slurmtest/testdata) || exit 1; \
+		echo "docker build -t $(SLURM_IMAGE) - < internal/slurmtest/testdata/Dockerfile"; \
+		image=$$($(DOCKER) build -q -t $(SLURM_IMAGE) - < internal/slurmtest/testdata/Dockerfile) || exit 1; \
 	fi && \
 	bin=$$(mktemp -d) && name=$(SLURM_IMAGE)-$$$$ && \
 	trap '$(DOCKER) rm -f "$$name" >/dev/null 2>&1; rm -rf "$$bin"' EXIT && \
@@ -158,9 +160,10 @@ test-slurm: ## Run the slurm backend's tests against a real Slurm cluster, in Do
 	done && \
 	echo "docker run --privileged --cgroupns=private --hostname n1 $(SLURM_IMAGE), with accounting $(SLURM_ACCOUNTING)" && \
 	$(DOCKER) run -d --pull=never --init --name "$$name" --privileged --cgroupns=private --hostname n1 \
-		--entrypoint /meridian/internal/slurmtest/testdata/entrypoint.sh \
+		--entrypoint /bin/bash \
 		-e TEST_UID="$$(id -u)" -e TEST_GID="$$(id -g)" -e ACCOUNTING=$(SLURM_ACCOUNTING) \
-		-v "$$bin:/meridian-tests:ro" -v "$(CURDIR):/meridian:ro" "$$image" >/dev/null || exit 1; \
+		-v "$$bin:/meridian-tests:ro" -v "$(CURDIR):/meridian:ro" \
+		"$$image" /meridian/internal/slurmtest/testdata/entrypoint.sh >/dev/null || exit 1; \
 	for i in $$(seq 180); do \
 		if [ "$$($(DOCKER) inspect -f '{{.State.Running}}' "$$name")" != true ]; then \
 			echo "test-slurm: the cluster didn't start:"; $(DOCKER) logs "$$name" 2>&1 | tail -n 30; exit 1; \

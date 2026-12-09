@@ -168,8 +168,9 @@ jobs:
     runs-on: ubuntu-latest
     # The image takes about 6 minutes to build, where the cache doesn't
     # have it, or up to twice 15, where Ubuntu's snapshot server fails as
-    # it is built (below), and the tests about 10; the tests' own timeouts,
-    # 15 minutes for each package, set in the Makefile, fire first.
+    # it is built (below), and the tests about 10; a package whose tests
+    # hang is stopped by their own timeout, 15 minutes, set in the
+    # Makefile.
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -205,7 +206,7 @@ jobs:
         # build that fails is tried once more, two minutes later.
         run: |
           for attempt in 1 2; do
-            docker build --tag meridian-test-slurm internal/slurmtest/testdata && break
+            docker build --tag meridian-test-slurm - < internal/slurmtest/testdata/Dockerfile && break
             if [ "$attempt" = 2 ]; then exit 1; fi
             echo "::warning::The cluster's image didn't build; trying again in two minutes"
             sleep 120
