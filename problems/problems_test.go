@@ -315,6 +315,16 @@ func TestMessages(t *testing.T) {
 		},
 		{FileTooLarge, Params{"size": 102401, "limit": 102400}, "The file is 102,401 bytes, more than the limit of 102,400."},
 		{
+			SchedulerDirectiveRefused,
+			Params{"member": "m", "directive": "--comment=x --", "option": "--", "reason": "end"},
+			`The member "m"'s directive --comment=x -- isn't given to the scheduler: sbatch would take the argument after --, and every one after that, as the job's script and its arguments, not as options.`,
+		},
+		{
+			SchedulerDirectiveRefused,
+			Params{"member": "m", "directive": "--get-user-env", "option": "--get-user-env", "reason": "environment"},
+			`The member "m"'s directive --get-user-env isn't given to the scheduler: --get-user-env gives the job another environment than the one Meridian gives it.`,
+		},
+		{
 			OutputsNotUTF8,
 			Params{"name": "bin", "count": 1},
 			`The step wrote bytes that aren't UTF-8 to $OUTPUTS, in the output "bin": as format 1 does, the worker replaced each of them with U+FFFD.`,

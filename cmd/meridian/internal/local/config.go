@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -19,7 +20,6 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/parallelworks/meridian/backend"
-	"github.com/parallelworks/meridian/backend/batch"
 	"github.com/parallelworks/meridian/backend/slurm"
 	"github.com/parallelworks/meridian/compile"
 	"github.com/parallelworks/meridian/internal/safepath"
@@ -421,7 +421,7 @@ func (f configFile) backendSettings(m *backend.Member, n, settings *yaml.Node) e
 	at := cmp.Or(settings, n)
 	if p.Code == problems.SchedulerDirectiveRefused.Code() {
 		if settings != nil {
-			at = directiveNode(settings, p.Params["directive"])
+			at = directiveNode(m.Name, settings)
 		}
 		return f.problem(problems.SchedulerDirectiveRefused, at, maps.Clone(p.Params))
 	}
@@ -431,10 +431,11 @@ func (f configFile) backendSettings(m *backend.Member, n, settings *yaml.Node) e
 	return f.problem(problems.MemberSettingInvalid, at, maps.Clone(p.Params))
 }
 
-// directiveNode returns the first of the directives of the settings n
-// that is said, as batch.Said shows it, or else the directives' key, or
-// n.
-func directiveNode(n *yaml.Node, said any) *yaml.Node {
+// directiveNode returns the first of the directives of the settings n,
+// of the member named member, that its backend refuses, read alone, as
+// the problem says only the start of a long one; or else the directives'
+// key, or n.
+func directiveNode(member string, n *yaml.Node) *yaml.Node {
 	key := settingNode(n, []string{"directives"})
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		if n.Content[i] != key {
@@ -442,7 +443,13 @@ func directiveNode(n *yaml.Node, said any) *yaml.Node {
 		}
 		if list := deref(n.Content[i+1]); list.Kind == yaml.SequenceNode {
 			for _, item := range list.Content {
-				if item = deref(item); batch.Said(item.Value) == said {
+				item = deref(item)
+				one, err := jsonv2.Marshal(map[string][]string{"directives": {item.Value}})
+				if err != nil {
+					continue
+				}
+				_, err = new(slurm.Scheduler).Settings(member, one)
+				if p, ok := errors.AsType[*problem.Problem](err); ok && p.Code == problems.SchedulerDirectiveRefused.Code() {
 					return item
 				}
 			}

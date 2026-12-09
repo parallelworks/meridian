@@ -749,7 +749,8 @@ var (
 // one; reason, of a refused directive, why: unknown, an option the
 // command doesn't have; ambiguous, the start of more than one; argument, a
 // value given to an option that takes none, or none given to one that
-// needs one; operand, an argument that isn't an option; release, an
+// needs one; operand, an argument that isn't an option; end, --, after
+// which every argument is one; release, an
 // option the command reads as another in some release; meridian, one
 // Meridian sets, or relies on; output, one that keeps the command from
 // submitting, or changes what it prints; environment, one that changes

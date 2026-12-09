@@ -3200,7 +3200,7 @@
   },
   "scheduler_directive_refused": {
     "title": "Meridian 不传给调度器的指令",
-    "why": "slurm 后端的成员可以在 groups.yaml 的 directives 中给 sbatch 自己的选项：每条是一个选项，按命令行的写法、不带 #SBATCH 书写，如 --constraint=a100 或 -C a100。Meridian 像 sbatch 那样读取每一条，包括只写出选项名开头的写法，并以长格式、在它自己的选项之前传给 sbatch。它会拒绝 sbatch 没有的选项、无法与其他选项区分的选项、sbatch 会当作作业脚本的非选项参数，以及 Meridian 自己设置的、或会破坏它运行作业方式的选项：作业的名称、输出、工作目录、时间限制、作业数组、依赖、重新排队、挂起、信号、sbatch 会把令牌复制进去的作业环境、运行作业所用的用户或容器，以及会让 sbatch 不提交作业或改变其输出的选项。分区、账户、QoS、预留、节点数和独占整个节点是成员的设置，由放置读取。指令不会被忽略，而是在读取 groups.yaml 时在其所在行被拒绝，并在放置作业时再次被拒绝，这样作业就绝不会以与成员所述不同的方式提交。",
+    "why": "slurm 后端的成员可以在 groups.yaml 的 directives 中给 sbatch 自己的选项：每条是一个选项，按命令行的写法、不带 #SBATCH 书写，如 --constraint=a100 或 -C a100。Meridian 像 sbatch 那样读取每一条，包括只写出选项名开头的写法，并以长格式、在它自己的选项之前传给 sbatch。它会拒绝 sbatch 没有的选项、无法与其他选项区分的选项、sbatch 会当作作业脚本的非选项参数，以及 Meridian 自己设置的、或会破坏它运行作业方式的选项：作业的名称、输出、工作目录、时间限制、作业数组、依赖、重新排队、挂起、信号、作业的环境（除 ALL 以外的任何 --export 都会把 sbatch 自己的环境连同令牌放进去，--get-user-env 会放入登录环境）、运行作业所用的用户或容器、不是 Meridian 的脚本（如 --wrap 和 --bbf 给出的），以及会让 sbatch 不提交作业或改变其输出的选项。分区、账户、QoS、预留、节点数，以及 --core-spec 和 --thread-spec 也会要求的独占整个节点，是成员的设置，Meridian 会在指令之后把它们传给 sbatch。指令不会被忽略，而是在读取 groups.yaml 时在其所在行被拒绝，并在放置作业时再次被拒绝，这样作业就绝不会以与成员所述不同的方式提交。",
     "fix": [
       "按消息所说更正 groups.yaml 中的指令，或者用消息指出的成员设置来设置它要设置的内容。",
       "sbatch --help 会列出 sbatch 的选项。"
@@ -3208,7 +3208,7 @@
   },
   "scheduler_directive_conflict": {
     "title": "设置了作业 resources: 所设置内容的指令",
-    "why": "成员的指令如果设置作业的 CPU、内存或 GPU，如 --mem=64G 或 --gres=gpu:2，就是为在 resources: 中不声明该资源的作业准备的。声明了它的作业会把它请求两次，而 sbatch 最后读取的 Meridian 自己的选项会压过成员所述，因此放置时会为这个作业排除该成员，并在组内有其他成员能接受时把它放到那里。设置 CPU 的指令是 --ntasks 及以它开头的选项、--tasks-per-node、--cpus-per-task、--mincpus、--cpus-per-gpu、--overcommit 和 --tres-per-task；设置内存的是 --mem、--mem-per-cpu 和 --mem-per-gpu；设置 GPU 的是最后一个值会替换其他值的 --gres、以 --gpus 开头的选项、--ntasks-per-gpu、--ntasks-per-tres 和 --tres-per-task。",
+    "why": "成员的指令如果设置作业的 CPU、内存或 GPU，如 --mem=64G 或 --gres=gpu:2，就是为在 resources: 中不声明该资源的作业准备的。声明了它的作业会把它请求两次，而 sbatch 最后读取的 Meridian 自己的选项会压过成员所述，因此放置时会为这个作业排除该成员，并在组内有其他成员能接受时把它放到那里。设置 CPU 的指令是设置节点的任务数或任务的 CPU 数的指令（Meridian 为作业的 cpu 也设置这些）：--ntasks、--ntasks-per-node、--tasks-per-node、--cpus-per-task、--ntasks-per-gpu、--ntasks-per-tres 和 --tres-per-task，sbatch 不接受与 --cpus-per-task 同用的 --cpus-per-gpu，以及可能让作业得到更少 CPU 的 --overcommit；只选择节点、或只会让作业得到更多 CPU 的指令，如 --hint、--threads-per-core 或 --mincpus，会通过；设置内存的是 --mem、--mem-per-cpu 和 --mem-per-gpu；设置 GPU 的是最后一个值会替换其他值的 --gres、以 --gpus 开头的选项、--ntasks-per-gpu、--ntasks-per-tres 和 --tres-per-task。",
     "fix": [
       "从作业的 resources: 中去掉该资源，让指令来设置它，或者在一个其成员的指令不设置它的组中运行作业。"
     ]

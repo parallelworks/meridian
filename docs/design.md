@@ -5382,21 +5382,27 @@ options no directive gives, and before those of the member's settings
 and the job's resources, so that where one sets what a directive does,
 Meridian's, which `sbatch` reads last, wins. A directive is refused, as
 `groups.yaml` is read, at its line, and again as a job is placed
-(`scheduler_directive_refused`), where `sbatch` would read it as its
-script, or as no option of its own, or as an option it can't tell from
-another; where it gives what Meridian sets or relies on: the job's name,
+(`scheduler_directive_refused`), where `sbatch` would read it, or what
+comes after it, as its script, or as no option of its own, or as an
+option it can't tell from another; where it gives what Meridian sets or
+relies on: the job's script (`--wrap`, `--bbf`), name,
 output, input, working directory, time limit, signal, requeue, hold,
 array, dependency, cluster, user and group, `--wait`, which keeps
 `sbatch` from returning until the job ends, and `--parsable` and
 `--test-only`; what keeps `sbatch` from submitting, or changes what it
-prints, as `--quiet`, which leaves out the job's ID; the job's
+prints, as `--quiet`, which leaves out the job's ID, and the values that
+print help, as `--gres=help`; the job's
 environment, as `--export`, which, of any value but `ALL`, copies a
 token into it; a container, or a security context; `--extra`, which 21.08 and 22.05 read as
 `--extra-node-info`; and what a setting sets, as `--partition`,
-`--nodes` and `--exclusive`, or `--oversubscribe`. One that sets a job's
-CPUs, memory or GPUs, as `--mem=64G`, serves the jobs that don't declare
-it in their `resources:`, and leaves the member out for one that does
-(`scheduler_directive_conflict`). Users' `sbatch` defaults aren't taken:
+`--nodes` and `--exclusive`, or `--oversubscribe`, `--core-spec` and
+`--thread-spec`, which make a job exclusive. One that sets a job's
+tasks, the CPUs of a task, or its memory or GPUs, as `--mem=64G`, serves
+the jobs that don't declare it in their `resources:`, and leaves the
+member out for one that does (`scheduler_directive_conflict`); one that
+can only give a job more CPUs, as `--hint=nomultithread`, passes.
+`--nodelist` and `--nodefile` name the nodes, and so how many, where the
+member's `nodes` doesn't say. Users' `sbatch` defaults aren't taken:
 Slurm's commands run without `SBATCH_` variables, so a site that relies
 on `SBATCH_ACCOUNT` names the account in `groups.yaml`.
 

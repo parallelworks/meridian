@@ -30,12 +30,15 @@ const (
 // value, its short form, or 0 for none, why a directive can't give it,
 // as scheduler_directive_refused's reason says it, or "" where it can,
 // and the resources of a job's resources: it sets, which a job that
-// declares one of them conflicts with (scheduler_directive_conflict).
+// declares one of them conflicts with (scheduler_directive_conflict); and
+// prints, where a value of it has sbatch print help in place of
+// submitting the job, which is refused for output.
 type sbatchOption struct {
 	arg     argKind
 	short   byte
 	refused string
 	sets    []string
+	prints  func(value string) bool
 }
 
 // The reasons a directive is refused for, as scheduler_directive_refused
@@ -45,6 +48,7 @@ const (
 	refusedAmbiguous   = "ambiguous"
 	refusedArgument    = "argument"
 	refusedOperand     = "operand"
+	refusedEnd         = "end"
 	refusedRelease     = "release"
 	refusedMeridian    = "meridian"
 	refusedOutput      = "output"
@@ -68,10 +72,11 @@ var (
 // one of them; some are in only some: prefer from 22.05, autocomplete,
 // container-id, extra and tres-per-task from 23.02, tres-bind from 23.11,
 // resv-ports, segment and stepmgr from 24.05, oom-kill-step from 24.11;
-// power until 23.11, export-file but in 23.11. Each release's sbatch was
-// asked of every name and short form, and takes them as here (testdata's
-// 17c–17e show how it refuses the rest); sbatch --help lists fewer, as
-// it hides some, and 24.11's lists power, which it doesn't take (17a).
+// power until 23.11, export-file but in 23.11. The table is the sources';
+// the captured --help and --usage of 21.08, 23.11 and 24.11 list none
+// that isn't here (17a, 17b), but fewer, as they hide some, and 24.11's
+// lists power, which its sbatch doesn't take; 17c–17e show how sbatch
+// refuses what it doesn't take.
 //
 // A directive refused:
 //
@@ -80,14 +85,19 @@ var (
 //     name, in its submission's directory, writing its output there, on
 //     the cluster the commands reach, of the walltime the member and the
 //     job's timeout: say, signalled only as Slurm signals it at its end,
-//     as the user, submitted at once, and read as --parsable prints it.
-//     signal would send meridian batch a signal that kills it; cluster is
-//     clusters' other name.
+//     as the user, submitted at once, of the script Meridian writes, and
+//     read as --parsable prints it. signal would send meridian batch a
+//     signal that kills it; cluster is clusters' other name; bbf inserts
+//     a file of the login node's into the job's script, as wrap makes
+//     one.
 //   - output: what keeps sbatch from submitting the job (help, usage,
-//     version, autocomplete), or changes what it prints, which Meridian
-//     reads: quiet keeps --parsable's ID and --test-only's estimate from
-//     being printed, and verbose adds lines of its own (18u, 18v, 19a,
-//     19b).
+//     version, autocomplete, and the values of gres, mem-bind and hint
+//     that print help: gres's help or list, in any case, has sbatch print
+//     its help and exit 0, and mem-bind's and hint's help have it print
+//     theirs and fail, in each release, of the options whose values were
+//     tried), or changes what it prints, which Meridian reads: quiet keeps
+//     --parsable's ID and --test-only's estimate from being printed, and
+//     verbose adds lines of its own (18u, 18v, 19a, 19b).
 //   - environment: what changes the job's environment: any --export but
 //     ALL, and export-file, copies sbatch's SLURM_ variables, a token
 //     among them, into the job (testdata's *-auth), and get-user-env reads
@@ -100,8 +110,30 @@ var (
 //     the start of extra-node-info: given whole, as Submit gives an option,
 //     it would set the nodes' sockets, cores and threads there.
 //   - the member's setting: partition, account, qos, reservation, nodes,
-//     and exclusive and its opposite, oversubscribe, which placement reads
-//     as the member's settings.
+//     and exclusive, its opposite, oversubscribe, and core-spec and
+//     thread-spec, which make a job exclusive, as sbatch's man page says:
+//     what the member's settings give, which Meridian gives sbatch last,
+//     and keys an estimate by.
+//
+// A directive sets a job's cpu, and conflicts with a job that declares
+// it, where it sets what Meridian sets for it, the tasks of a node and
+// the CPUs of a task (ntasks, ntasks-per-node, tasks-per-node,
+// cpus-per-task, and tres-per-task, ntasks-per-gpu and ntasks-per-tres,
+// which set tasks or CPUs by GPU), or what sbatch won't take beside them
+// (cpus-per-gpu, beside cpus-per-task), or what can give the job fewer
+// CPUs (overcommit, of which older releases allocate one CPU a node).
+// What only chooses nodes, or can only give the job more CPUs than it
+// asks, passes: sbatch's _opt_verify derives a job's tasks from
+// sockets-per-node, cores-per-socket, threads-per-core and
+// extra-node-info, and hint, which sets threads-per-core and
+// ntasks-per-core, only where ntasks-per-node isn't set, which Meridian
+// sets with a job's cpu; ntasks-per-core and ntasks-per-socket bound the
+// tasks of a core and a socket, of which there is one; and mincpus is the
+// least a node gives the job.
+//
+// nodelist, nodefile and distribution=arbitrary name the nodes a job
+// gets, and so how many, where the member's nodes doesn't say, as sbatch
+// takes them: kept, since they say what the member means, which nodes.
 //
 // Of the rest, some are kept that the reader may wonder at: deadline,
 // which removes a job that can't end by then, as Slurm's DEADLINE, which
@@ -119,7 +151,7 @@ var sbatchOptions = map[string]sbatchOption{
 	"autocomplete":        {arg: requiredArg, refused: refusedOutput},
 	"batch":               {arg: requiredArg},
 	"bb":                  {arg: requiredArg},
-	"bbf":                 {arg: requiredArg},
+	"bbf":                 {arg: requiredArg, refused: refusedMeridian},
 	"begin":               {arg: requiredArg, short: 'b'},
 	"chdir":               {arg: requiredArg, short: 'D', refused: refusedMeridian},
 	"cluster":             {arg: requiredArg, refused: refusedMeridian},
@@ -131,7 +163,7 @@ var sbatchOptions = map[string]sbatchOption{
 	"container-id":        {arg: requiredArg, refused: refusedIsolation},
 	"context":             {arg: requiredArg, refused: refusedIsolation},
 	"contiguous":          {arg: noArg},
-	"core-spec":           {arg: requiredArg, short: 'S'},
+	"core-spec":           {arg: requiredArg, short: 'S', refused: "exclusive"},
 	"cores-per-socket":    {arg: requiredArg},
 	"cpu-freq":            {arg: requiredArg},
 	"cpus-per-gpu":        {arg: requiredArg, sets: setsCPU},
@@ -155,10 +187,10 @@ var sbatchOptions = map[string]sbatchOption{
 	"gpus-per-node":       {arg: requiredArg, sets: setsGPU},
 	"gpus-per-socket":     {arg: requiredArg, sets: setsGPU},
 	"gpus-per-task":       {arg: requiredArg, sets: setsGPU},
-	"gres":                {arg: requiredArg, sets: setsGPU},
+	"gres":                {arg: requiredArg, sets: setsGPU, prints: printsGres},
 	"gres-flags":          {arg: requiredArg},
 	"help":                {arg: noArg, short: 'h', refused: refusedOutput},
-	"hint":                {arg: requiredArg},
+	"hint":                {arg: requiredArg, prints: printsHelp},
 	"hold":                {arg: noArg, short: 'H', refused: refusedMeridian},
 	"ignore-pbs":          {arg: noArg},
 	"input":               {arg: requiredArg, short: 'i', refused: refusedMeridian},
@@ -169,10 +201,10 @@ var sbatchOptions = map[string]sbatchOption{
 	"mail-user":           {arg: requiredArg},
 	"mcs-label":           {arg: requiredArg},
 	"mem":                 {arg: requiredArg, sets: setsMemory},
-	"mem-bind":            {arg: requiredArg},
+	"mem-bind":            {arg: requiredArg, prints: printsHelp},
 	"mem-per-cpu":         {arg: requiredArg, sets: setsMemory},
 	"mem-per-gpu":         {arg: requiredArg, sets: setsMemory},
-	"mincpus":             {arg: requiredArg, sets: setsCPU},
+	"mincpus":             {arg: requiredArg},
 	"network":             {arg: requiredArg},
 	"nice":                {arg: optionalArg},
 	"no-kill":             {arg: optionalArg, short: 'k'},
@@ -181,10 +213,10 @@ var sbatchOptions = map[string]sbatchOption{
 	"nodelist":            {arg: requiredArg, short: 'w'},
 	"nodes":               {arg: requiredArg, short: 'N', refused: "nodes"},
 	"ntasks":              {arg: requiredArg, short: 'n', sets: setsCPU},
-	"ntasks-per-core":     {arg: requiredArg, sets: setsCPU},
+	"ntasks-per-core":     {arg: requiredArg},
 	"ntasks-per-gpu":      {arg: requiredArg, sets: setsCPUGPU},
 	"ntasks-per-node":     {arg: requiredArg, sets: setsCPU},
-	"ntasks-per-socket":   {arg: requiredArg, sets: setsCPU},
+	"ntasks-per-socket":   {arg: requiredArg},
 	"ntasks-per-tres":     {arg: requiredArg, sets: setsCPUGPU},
 	"oom-kill-step":       {arg: optionalArg},
 	"open-mode":           {arg: requiredArg, refused: refusedMeridian},
@@ -214,7 +246,7 @@ var sbatchOptions = map[string]sbatchOption{
 	"switches":         {arg: requiredArg},
 	"tasks-per-node":   {arg: requiredArg, sets: setsCPU},
 	"test-only":        {arg: noArg, refused: refusedMeridian},
-	"thread-spec":      {arg: requiredArg},
+	"thread-spec":      {arg: requiredArg, refused: "exclusive"},
 	"threads-per-core": {arg: requiredArg},
 	"time":             {arg: requiredArg, short: 't', refused: refusedMeridian},
 	"time-min":         {arg: requiredArg, refused: refusedMeridian},
@@ -231,6 +263,15 @@ var sbatchOptions = map[string]sbatchOption{
 	"wckey":            {arg: requiredArg},
 	"wrap":             {arg: requiredArg, refused: refusedMeridian},
 }
+
+// printsGres reports whether a gres value has sbatch print its help and
+// exit 0, as Slurm's arg_set_gres does of help or list, in any case.
+func printsGres(v string) bool { return strings.EqualFold(v, "help") || strings.EqualFold(v, "list") }
+
+// printsHelp reports whether a value of mem-bind or hint has sbatch print
+// its help, of which any with help in it, in any case, is taken for one,
+// as Slurm's own parsers of a list of them take a token of it.
+func printsHelp(v string) bool { return strings.Contains(strings.ToLower(v), "help") }
 
 // sbatchShort are sbatch's short options' long names, by their short
 // form.
@@ -293,9 +334,13 @@ func parseDirective(member, d string) (batch.Directive, error) {
 			return nil, false
 		}
 		switch {
-		case arg == "-" || arg == "--" || !strings.HasPrefix(arg, "-"):
-			// sbatch takes the first argument that isn't an option, or the
-			// one after --, as its script, and the rest as its arguments.
+		case arg == "--":
+			// sbatch takes the argument after --, of the directive's or of
+			// Meridian's own, as its script, and the rest as its arguments.
+			return dir, refuse(arg, refusedEnd)
+		case arg == "-" || !strings.HasPrefix(arg, "-"):
+			// sbatch takes the first argument that isn't an option as its
+			// script, and the rest as its arguments.
 			return dir, refuse(arg, refusedOperand)
 		case strings.HasPrefix(arg, "--"):
 			name, v, eq := strings.Cut(arg[2:], "=")
@@ -350,6 +395,9 @@ func parseDirective(member, d string) (batch.Directive, error) {
 		opt := sbatchOptions[o.name]
 		if opt.refused != "" {
 			return dir, refuse("--"+o.name, opt.refused)
+		}
+		if opt.prints != nil && o.value != nil && opt.prints(*o.value) {
+			return dir, refuse("--"+o.name, refusedOutput)
 		}
 		a := "--" + o.name
 		if o.value != nil {
