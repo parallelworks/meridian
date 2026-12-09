@@ -1,5 +1,7 @@
 #!/bin/bash
-# The image's main process, as root: it sets up a one-node Slurm cluster,
+# The main process of the cluster's container, as root, which make
+# test-slurm runs from the repository it mounts there, at /meridian, so
+# that a change to it needs no new image: it sets up a one-node Slurm cluster,
 # n1, as backend/slurm/testdata/capture/capture.sh does, and keeps it up
 # for the tests that make test-slurm runs in the container, as the user
 # alice. Once the cluster runs jobs, it writes /run/meridian-slurm/ready;

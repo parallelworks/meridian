@@ -1,7 +1,12 @@
 # A one-node Slurm cluster, Ubuntu 24.04's Slurm 23.11, that make
-# test-slurm runs the real-Slurm tests in (entrypoint.sh), as the capture
-# of backend/slurm/testdata ran its own, from the same base image, pinned
-# by its digest.
+# test-slurm runs the real-Slurm tests in, as the capture of
+# backend/slurm/testdata ran its own, from the same base image, pinned by
+# its digest. The image holds Slurm's packages, and nothing of this
+# repository's: it is built from this file alone, with no context, and
+# make test-slurm runs entrypoint.sh, which sets up the cluster, from the
+# repository it mounts in the container (--entrypoint /bin/bash), so that
+# a change to it needs no new image, and CI's cache, keyed by this file
+# alone, keeps the image it built.
 FROM ubuntu@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -31,6 +36,3 @@ RUN cp /etc/apt/sources.list.d/ubuntu.sources /tmp/ubuntu.sources \
  && dpkg-query -W -f '${Package} ${Version}\n' > /usr/share/meridian-slurm-packages.txt \
  && rm -f /etc/munge/munge.key \
  && userdel --remove ubuntu
-
-COPY entrypoint.sh /usr/local/sbin/meridian-slurm
-ENTRYPOINT ["/usr/local/sbin/meridian-slurm"]
