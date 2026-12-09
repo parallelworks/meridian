@@ -412,9 +412,11 @@ func TestFixturePartitionSelect(t *testing.T) {
 			t.Fatal(err)
 		}
 		for line := range strings.Lines(string(data)) {
-			if strings.HasPrefix(line, prefix) {
-				_, v, _ := strings.Cut(line[strings.Index(line, "SelectTypeParameters="):], "=")
+			if _, v, ok := strings.Cut(line, " SelectTypeParameters="); strings.HasPrefix(line, prefix) && ok {
 				return strings.Fields(v)[0]
+			}
+			if v, ok := strings.CutPrefix(line, prefix); ok && prefix == "SelectTypeParameters=" {
+				return strings.TrimSpace(v)
 			}
 		}
 		t.Fatalf("%s %s has no %s", release, conf, prefix)
