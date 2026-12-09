@@ -146,6 +146,23 @@ type Settings struct {
 	// Relay is where the member's workers reach the coordinator on the
 	// login node.
 	Relay Relay
+	// Directives are the member's own options of the submit command, in
+	// the order it gives them.
+	Directives []Directive
+}
+
+// A Directive is one of a member's own options of the submit command, as
+// its scheduler read it. The submit command is given its Args before the
+// driver's own options, so that where the two set the same thing, the
+// driver's, which the command reads last, wins.
+type Directive struct {
+	// Text is the directive as the member gives it.
+	Text string
+	// Args are the submit command's arguments for it.
+	Args []string
+	// Sets are the resources of a job's resources: it sets, cpu, memory or
+	// gpu: a job that declares one of them conflicts with it.
+	Sets []string
 }
 
 // A Relay is where a member's workers reach the coordinator on the login
@@ -656,6 +673,10 @@ func (d *Driver) probe(ctx context.Context, m *backend.Member, demand backend.De
 			return fit, nil
 		}
 	}
+	if prob := conflict(m, s, demand.Resources); prob != nil {
+		fit.Problem = prob
+		return fit, nil //nolint:nilerr // what is wrong with the member is the Fit's, not the call's
+	}
 	// Without an address the compute nodes can reach, its workers would
 	// never reach the coordinator.
 	if _, err := d.addresses(ctx, m, s, nil); err != nil {
@@ -669,6 +690,22 @@ func (d *Driver) probe(ctx context.Context, m *backend.Member, demand backend.De
 	}
 	fit.Availability = backend.WouldQueue
 	return fit, nil
+}
+
+// conflict returns scheduler_directive_conflict for the first of m's
+// directives, its settings s's, that sets a resource r, a job's
+// resources:, declares, or nil for none: the driver's own option, which
+// the submit command reads last, would win over what the member says.
+func conflict(m *backend.Member, s *Settings, r backend.Resources) *problem.Problem {
+	declared := map[string]bool{"cpu": r.MilliCPU > 0, "memory": r.Memory > 0, "gpu": r.GPU > 0}
+	for _, d := range s.Directives {
+		for _, resource := range d.Sets {
+			if declared[resource] {
+				return problems.SchedulerDirectiveConflict.Problem(problems.Params{"member": m.Name, "directive": Said(d.Text), "resource": resource})
+			}
+		}
+	}
+	return nil
 }
 
 // fitOf returns the Fit of a member that err keeps from running a job, for
@@ -692,6 +729,9 @@ func (d *Driver) Place(ctx context.Context, m *backend.Member, req backend.Place
 	s, _, err := d.member(ctx, m)
 	if err != nil {
 		return backend.Placement{}, err
+	}
+	if p := conflict(m, s, req.Resources); p != nil {
+		return backend.Placement{}, p
 	}
 	info, err := d.info(ctx)
 	if err != nil {

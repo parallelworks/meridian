@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -190,7 +191,7 @@ func TestSettings(t *testing.T) {
 		Host: "login1", Partition: "gpu", Account: "proj", QOS: "high", Reservation: "r1", Nodes: 2, Exclusive: true, GPUType: "a100", WalltimeSeconds: 5400,
 		Relay: batch.Relay{Network: netip.MustParsePrefix("10.1.0.0/16"), FirstPort: 60001, LastPort: 63000},
 	}
-	if err != nil || *got != want {
+	if err != nil || !reflect.DeepEqual(*got, want) {
 		t.Errorf("Settings: %+v, %v", got, err)
 	}
 	for raw, want := range map[string]batch.Relay{
@@ -227,7 +228,6 @@ func TestSettings(t *testing.T) {
 		`{"walltime":"1y"}`:           {"walltime", "value"},
 		`{"walltime":0}`:              {"walltime", "value"},
 		`["partition"]`:               {"settings", "type"},
-		`{"directives":["-N"]}`:       {"directives", "unknown"},
 		`{"relay":"10.0.0.0/8"}`:      {"relay", "type"},
 		`{"relay":{"net":"x"}}`:       {"relay.net", "unknown"},
 		`{"relay":{"network":8}}`:     {"relay.network", "type"},
@@ -251,7 +251,7 @@ func TestSettings(t *testing.T) {
 			t.Errorf("%s: params %v, want %v", raw, got.Params, want)
 		}
 	}
-	if got, err := s.Settings("m", nil); err != nil || *got != (batch.Settings{}) {
+	if got, err := s.Settings("m", nil); err != nil || !reflect.DeepEqual(*got, batch.Settings{}) {
 		t.Errorf("no settings: %+v, %v", got, err)
 	}
 }
@@ -272,14 +272,21 @@ func TestSubmit(t *testing.T) {
 		Cluster:         "fixture",
 		WalltimeSeconds: 3601,
 		Resources:       backend.Resources{MilliCPU: 1500, Memory: 3<<30 + 1, GPU: 2},
-		Settings:        &batch.Settings{Partition: "debug", Account: "a", QOS: "q", Reservation: "r", Nodes: 2, Exclusive: true, GPUType: "a100"},
+		Settings: &batch.Settings{
+			Partition: "debug", Account: "a", QOS: "q", Reservation: "r", Nodes: 2, Exclusive: true, GPUType: "a100",
+			Directives: []batch.Directive{{Text: "-C a100", Args: []string{"--constraint=a100"}}, {Text: "--comm=x --mem=1G", Args: []string{"--comment=x", "--mem=1G"}}},
+		},
 	}
 	id, err := s.Submit(t.Context(), job)
 	if err != nil || id != "2" {
 		t.Fatalf("Submit: %q, %v", id, err)
 	}
+	// The directives come after the options no directive gives, and before
+	// those of the settings and the job's resources, which sbatch reads
+	// last, and which win (testdata's 19c–19j).
 	want := []string{
 		"--parsable", "--no-requeue", "--export=ALL", "--job-name=meridian-a1-1", "--output=" + dir + "/out", "--chdir=" + dir,
+		"--constraint=a100", "--comment=x", "--mem=1G",
 		"--partition=debug", "--account=a", "--qos=q", "--reservation=r", "--nodes=2", "--exclusive",
 		"--time=61", "--ntasks-per-node=1", "--cpus-per-task=2", "--mem=3073M", "--gres=gpu:a100:2",
 	}

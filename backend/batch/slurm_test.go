@@ -323,3 +323,68 @@ func TestSlurmRunaway(t *testing.T) {
 	}
 	kindtest.Want(t, st.Problem, problems.SchedulerJobVanished)
 }
+
+// TestSlurmDirectives checks a member's directives: each refused at Probe
+// and Place, as its settings are, where sbatch would read it otherwise
+// than as an option a member gives; one that sets a resource a job's
+// resources: declares, scheduler_directive_conflict at Probe and at Place,
+// of the first such directive, and none for a job that doesn't declare
+// it; and those that pass reach sbatch before the driver's own options.
+func TestSlurmDirectives(t *testing.T) {
+	t.Parallel()
+	d, c, _ := slurmDriver(t)
+	refused := &backend.Member{Name: "m", Backend: "slurm", Settings: jsontext.Value(`{"partition":"debug","directives":["--output=/tmp/x"]}`)}
+	fit, err := d.Probe(t.Context(), refused, backend.Demand{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kindtest.Want(t, fit.Problem, problems.SchedulerDirectiveRefused); got.Params["option"] != "--output" || got.Params["reason"] != "meridian" {
+		t.Errorf("the refused directive's params are %v", got.Params)
+	}
+	_, err = d.Place(t.Context(), refused, backend.PlaceRequest{Attempt: "a0", BootstrapToken: "t"})
+	kindtest.Want(t, err, problems.SchedulerDirectiveRefused)
+
+	m := &backend.Member{Name: "m", Backend: "slurm", Settings: jsontext.Value(`{"partition":"debug","directives":["-C a100","--mem=64G","--gres=gpu:2 -c2"]}`)}
+	for _, tc := range []struct {
+		asks      backend.Resources
+		directive string
+		resource  string
+	}{
+		{backend.Resources{Memory: 1 << 30}, "--mem=64G", "memory"},
+		{backend.Resources{GPU: 1}, "--gres=gpu:2 -c2", "gpu"},
+		{backend.Resources{MilliCPU: 1000}, "--gres=gpu:2 -c2", "cpu"},
+		{backend.Resources{MilliCPU: 1000, Memory: 1 << 30}, "--mem=64G", "memory"},
+	} {
+		fit, err := d.Probe(t.Context(), m, backend.Demand{Resources: tc.asks})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := kindtest.Want(t, fit.Problem, problems.SchedulerDirectiveConflict); got.Params["directive"] != tc.directive || got.Params["resource"] != tc.resource || got.Params["member"] != "m" {
+			t.Errorf("%+v: params %v", tc.asks, got.Params)
+		}
+		_, err = d.Place(t.Context(), m, backend.PlaceRequest{Attempt: "a0", BootstrapToken: "t", Resources: tc.asks})
+		kindtest.Want(t, err, problems.SchedulerDirectiveConflict)
+	}
+	// sbatch --version, as Info asks it, and no job.
+	submitted := func() [][]string {
+		return slices.DeleteFunc(c.Calls(t, "sbatch"), func(args []string) bool { return slices.Equal(args, []string{"--version"}) })
+	}
+	if got := submitted(); len(got) != 0 {
+		t.Errorf("sbatch submitted %q", got)
+	}
+	fit, err = d.Probe(t.Context(), m, backend.Demand{})
+	if err != nil || fit.Problem != nil {
+		t.Fatalf("a job that declares none of the resources: %+v, %v", fit, err)
+	}
+	if _, err := d.Place(t.Context(), m, backend.PlaceRequest{Attempt: "a1", BootstrapToken: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(d.Dir, "a1", "1")
+	want := []string{
+		"--parsable", "--no-requeue", "--export=ALL", "--job-name=meridian-a1-1", "--output=" + sub + "/out", "--chdir=" + sub,
+		"--constraint=a100", "--mem=64G", "--gres=gpu:2", "--cpus-per-task=2", "--partition=debug",
+	}
+	if got := submitted(); len(got) != 1 || !slices.Equal(got[0], want) {
+		t.Errorf("sbatch's arguments are %q, want %q", got, want)
+	}
+}

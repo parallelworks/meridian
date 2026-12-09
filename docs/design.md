@@ -5366,10 +5366,36 @@ network, and `ports`, a port or a range of them
 letters, digits, `_`, `.` and `-`, never a comma or a colon, which would
 make an option of one name a list. A key the backend doesn't take, a
 value of another type, or one it can't use, is `member_setting_invalid`,
-as `groups.yaml` is read, at its line, and again as a job is placed. A
-user's own options (`directives`) aren't taken yet, nor are their
-`sbatch` defaults: Slurm's commands run without `SBATCH_` variables, so a
-site that relies on `SBATCH_ACCOUNT` names the account in `groups.yaml`.
+as `groups.yaml` is read, at its line, and again as a job is placed.
+`directives` are the member's own `sbatch` options, at most 64, each as
+a command line gives it, without `#SBATCH`, as `--constraint=a100` or
+`-C a100`, split on spaces, of no quote, backslash or control character,
+in at most 1 KiB. Each is read as `sbatch`'s getopt_long reads it, by
+`sbatch`'s own options, those of each release from 21.08 to 24.11 as
+Slurm's source has them: a start of an option's name that is no other's,
+a value after `=` or as the next argument, short options, alone or
+several together. Each is given to `sbatch` in its long form, with its
+value after `=`, so that each release reads it as it was read, after the
+options no directive gives, and before those of the member's settings
+and the job's resources, so that where one sets what a directive does,
+Meridian's, which `sbatch` reads last, wins. A directive is refused, as
+`groups.yaml` is read, at its line, and again as a job is placed
+(`scheduler_directive_refused`), where `sbatch` would read it as its
+script, or as no option of its own, or as an option it can't tell from
+another; where it gives what Meridian sets or relies on: the job's name,
+output, input, working directory, time limit, signal, requeue, hold,
+array, dependency, cluster, user, and `--parsable` and `--test-only`;
+what keeps `sbatch` from submitting, or changes what it prints, as
+`--quiet`, which leaves out the job's ID; the job's environment, as any
+`--export` but `ALL`, which copies a token into it; a container, or a
+security context; `--extra`, which 21.08 and 22.05 read as
+`--extra-node-info`; and what a setting sets, as `--partition`,
+`--nodes` and `--exclusive`, or `--oversubscribe`. One that sets a job's
+CPUs, memory or GPUs, as `--mem=64G`, serves the jobs that don't declare
+it in their `resources:`, and leaves the member out for one that does
+(`scheduler_directive_conflict`). Users' `sbatch` defaults aren't taken:
+Slurm's commands run without `SBATCH_` variables, so a site that relies
+on `SBATCH_ACCOUNT` names the account in `groups.yaml`.
 
 **Slurm's commands** are found on the `PATH`, and checked as the worker's
 binary is (`scheduler_command_missing`, `scheduler_command_unsafe`). Each

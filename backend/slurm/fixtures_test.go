@@ -318,7 +318,9 @@ func TestFixtureSubmitted(t *testing.T) {
 		}
 		for _, file := range names {
 			name := strings.TrimSuffix(filepath.Base(file), ".exit")
-			if name == "01-sbatch-version" {
+			// Neither a release nor help is a submission, nor is one that
+			// --quiet keeps from printing its ID (19a).
+			if slices.Contains([]string{"01-sbatch-version", "17a-sbatch-help", "17b-sbatch-usage", "19a-sbatch-quiet"}, name) {
 				continue
 			}
 			out, _, code := captured(t, release, name)

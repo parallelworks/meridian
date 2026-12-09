@@ -48,7 +48,11 @@ func (s *Scheduler) Submit(ctx context.Context, job *batch.Job) (string, error) 
 	return id, nil
 }
 
-// submitArgs returns sbatch's arguments for job.
+// submitArgs returns sbatch's arguments for job: the member's directives
+// after the options no directive gives, and before those of its settings
+// and the job's resources, so that where a directive sets what one of
+// them does, the driver's, which sbatch reads last, wins (testdata's
+// 19c–19j).
 func submitArgs(job *batch.Job) []string {
 	args := []string{
 		"--parsable", "--no-requeue", "--export=ALL", "--job-name=" + job.Name,
@@ -56,6 +60,9 @@ func submitArgs(job *batch.Job) []string {
 		"--output=" + strings.ReplaceAll(filepath.Join(job.Dir, batch.OutFile), "%", "%%"), "--chdir=" + job.Dir,
 	}
 	set := job.Settings
+	for _, d := range set.Directives {
+		args = append(args, d.Args...)
+	}
 	for _, o := range []struct{ name, value string }{
 		{"partition", set.Partition}, {"account", set.Account}, {"qos", set.QOS}, {"reservation", set.Reservation},
 	} {

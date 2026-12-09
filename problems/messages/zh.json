@@ -446,6 +446,8 @@
   "scheduler_caller_refused": "该作业调用了一个工作流，因此批处理调度器的成员“{member}”不会运行它：在它调用的工作流运行期间，它会一直占用其分配。请在其组中添加一个不属于批处理调度器的成员，或把作业本身的工作移到一个单独的作业中。",
   "scheduler_relay_no_address": "成员“{member}”的工作进程无法连接到协调器：登录节点 {host} 在已启用的接口上没有{has_network, select, true {位于 {network} 内的} other {}}私有地址（RFC 1918 或 RFC 6598 地址，或 IPv6 唯一本地地址），而 Meridian 不会在其他地址上为它们监听。",
   "scheduler_placement_elsewhere": "该尝试的作业被提交到了另一个集群，而不是 {host} 上的调度器命令现在连接的集群，因此 Meridian 无法查询它。",
+  "scheduler_directive_refused": "成员“{member}”的指令 {directive} 不会传给调度器：{reason, select, unknown {sbatch 没有 {option} 选项} ambiguous {{option} 是 sbatch 多个选项的开头，请写出完整的选项名} argument {{option} 被给了它不接受的值，或者在指令中没有给出它需要的值} operand {sbatch 会把 {option} 及其后的每个参数当作作业的脚本及其参数来读，而不是当作选项} release {在 Meridian 支持的部分版本中，sbatch 会把 {option} 读作另一个选项} meridian {{option} 由 Meridian 自己设置，或者 Meridian 依赖于它会改变的东西} output {{option} 会让 sbatch 不提交作业，或者改变它的输出，而 Meridian 要读取这些输出} environment {{option} 会改变作业的环境，其中可能因此带有 Meridian 不让它带有的令牌} isolation {{option} 会改变作业在什么之中、以谁的身份运行} partition {{option} 要设置的内容由成员的设置 partition 设置} account {{option} 要设置的内容由成员的设置 account 设置} qos {{option} 要设置的内容由成员的设置 qos 设置} reservation {{option} 要设置的内容由成员的设置 reservation 设置} nodes {{option} 要设置的内容由成员的设置 nodes 设置} exclusive {{option} 要设置的内容由成员的设置 exclusive 设置} other {Meridian 不会把 {option} 传给调度器}}。",
+  "scheduler_directive_conflict": "成员“{member}”的指令 {directive} 设置了作业的{resource, select, cpu {CPU} memory {内存} other {GPU}}，而作业的 resources: 也设置了它，因此该成员不运行这个作业。请从作业的 resources: 中去掉 {resource}，或者在没有这条指令的成员上运行它。",
 
   "scheduler_command_missing": "Meridian 在 {host} 上运行时所用的 PATH 中找不到调度器的命令 {command}。",
   "scheduler_command_unsafe": "Meridian 不会在 {host} 上运行调度器的命令 {path}，因为运行它并不安全（{code}）。",

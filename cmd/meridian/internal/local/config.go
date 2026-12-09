@@ -19,6 +19,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/parallelworks/meridian/backend"
+	"github.com/parallelworks/meridian/backend/batch"
 	"github.com/parallelworks/meridian/backend/slurm"
 	"github.com/parallelworks/meridian/compile"
 	"github.com/parallelworks/meridian/internal/safepath"
@@ -405,8 +406,9 @@ func (f configFile) member(group string, i int, n *yaml.Node) (backend.Member, e
 // backendSettings checks the settings of m, which n holds, under the key
 // settings holds, or none, through m's backend, as its driver decodes
 // them: a slurm member's (slurm.Scheduler.Settings). One it can't use is
-// member_setting_invalid, at the key it names, or else at the settings.
-// The others' backends check theirs as they place a job.
+// member_setting_invalid, at the key it names, or else at the settings;
+// and a directive it refuses, scheduler_directive_refused, at the
+// directive. The others' backends check theirs as they place a job.
 func (f configFile) backendSettings(m *backend.Member, n, settings *yaml.Node) error {
 	if m.Backend != "slurm" {
 		return nil
@@ -417,10 +419,36 @@ func (f configFile) backendSettings(m *backend.Member, n, settings *yaml.Node) e
 		return err
 	}
 	at := cmp.Or(settings, n)
+	if p.Code == problems.SchedulerDirectiveRefused.Code() {
+		if settings != nil {
+			at = directiveNode(settings, p.Params["directive"])
+		}
+		return f.problem(problems.SchedulerDirectiveRefused, at, maps.Clone(p.Params))
+	}
 	if key, _ := p.Params["key"].(string); settings != nil {
 		at = settingNode(settings, strings.Split(key, "."))
 	}
 	return f.problem(problems.MemberSettingInvalid, at, maps.Clone(p.Params))
+}
+
+// directiveNode returns the first of the directives of the settings n
+// that is said, as batch.Said shows it, or else the directives' key, or
+// n.
+func directiveNode(n *yaml.Node, said any) *yaml.Node {
+	key := settingNode(n, []string{"directives"})
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i] != key {
+			continue
+		}
+		if list := deref(n.Content[i+1]); list.Kind == yaml.SequenceNode {
+			for _, item := range list.Content {
+				if item = deref(item); batch.Said(item.Value) == said {
+					return item
+				}
+			}
+		}
+	}
+	return key
 }
 
 // settingNode returns the key of the setting path names, as relay.ports is
