@@ -744,6 +744,9 @@ func (d *Driver) probe(ctx context.Context, m *backend.Member, demand backend.De
 	if err != nil {
 		return fitOf(err)
 	}
+	// The estimate is of the controller's clock, and now this machine's:
+	// Slurm's authentication needs the two within minutes of each other,
+	// and an NTP-kept cluster's are much nearer than startsNow.
 	fit.Availability = backend.WouldQueue
 	if !start.IsZero() && start.Sub(d.timing.now()) <= d.timing.startsNow {
 		fit.Availability = backend.StartsNow
