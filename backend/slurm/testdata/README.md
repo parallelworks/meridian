@@ -65,6 +65,17 @@ writes its command lines to `commands-21.txt` and its jobs to
 `JOBS-21.txt`. Those were captured on 2026-12-09 too, with `./run.sh
 <image> <directory> noacct|acct 21`.
 
+With `60`, `capture.sh` takes only those from 60 on
+(`capture/capture-60.sh`), which it otherwise takes after 21's: of a
+cluster of n1, which keeps 200 of its 1000 megabytes for the system,
+and n2, n3, down, and n9, FUTURE, set up three times, of
+`SelectTypeParameters` `CR_CPU` and `EnforcePartLimits=NO`, of
+`CR_Core_Memory`, `ANY`, and a partition of its own `CR_Core`, and of
+`CR_CPU_Memory`, `ALL` (`slurm-60a.conf`, `slurm-60b.conf`,
+`slurm-60c.conf`); its command lines are in `commands-60.txt` and its
+jobs in `JOBS-60.txt`. Those were captured on 2026-12-09 too, with
+`./run.sh <image> <directory> noacct|acct 60`.
+
 ## What they show
 
 - `--nodes=2 --ntasks=1` gets one node: sbatch says it can't run 1
@@ -148,6 +159,24 @@ writes its command lines to `commands-21.txt` and its jobs to
   system (`50`). sinfo's `%c` and `%m` leave nothing out for them (`51`),
   and Slurm refuses a job that needs what is kept (`52`, `54`), and
   takes one that fits in the rest (`53`).
+- What a node keeps for the system of its memory is kept from jobs only
+  where they are given memory: of `CR_CPU`, a job of 950 of the 1000
+  megabytes, 200 of which are kept, runs (`63`); of `CR_Core_Memory`,
+  `sbatch` refuses it, and runs one of 750 (`67`, `68`); and so does a
+  partition of its own `CR_Core` run the 950 (`69`). `scontrol show
+  config` shows `SelectTypeParameters` in capitals, as `CR_CPU`,
+  `CR_CORE_MEMORY` and `CR_CPU_MEMORY` (`60`, `65`, `71`), and `show
+  partition` a partition's own, as `CR_CORE`, or `NONE` (`61`, `66`).
+- `show partition` names a partition's nodes as a list, as `n[1-3,9]`,
+  a FUTURE node among them, and so for `Nodes=ALL` (`61`). `scontrol show
+  node` takes such a list, in each release, and shows those it has; of a
+  FUTURE node, or one there isn't, it says `Node n9 not found` on its
+  standard output, and exits 1 (`62`–`62f`).
+- More nodes than a partition's `MaxNodes`: of `EnforcePartLimits=NO`,
+  `--test-only` says `Requested node configuration is not available` and
+  `sbatch` takes the job, which pends for `PartitionNodeLimit` (`64`); of
+  `ANY` and `ALL`, both refuse it, `Node count specification invalid`
+  (`70`, `73`).
 
 ## Tokens and munge
 

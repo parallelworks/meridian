@@ -1,0 +1,4 @@
+63=3 --mem=950M on debug
+64=5 --nodes=2 on multi
+68=5 --mem=750M on debug
+69=7 --mem=950M on own

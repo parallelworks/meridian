@@ -9,6 +9,7 @@
 # to: what was captured is never captured over. An empty file, and
 # slurmdbd.conf, which holds the database's password, are left out.
 # A fourth argument of 21 has it take those from 21 on.
+# A fourth argument of 60 has it take those from 60 on.
 set -eu
 image=$1 out=$2 acct=$3
 name=slurm-capture-$image-$acct
