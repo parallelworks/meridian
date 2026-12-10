@@ -67,6 +67,9 @@ type batchRig struct {
 	key      []byte
 	m        *backend.Member
 	requests string
+	// secrets are more that meridian host must never read, besides those
+	// keyUnseen always looks for.
+	secrets []string
 }
 
 // newBatchRig starts a login node of a cluster that holds every job, as
@@ -122,17 +125,30 @@ func (br *batchRig) batch() *Batch {
 	return NewBatch(br.d, "slurm", br.key, (&slurm.Scheduler{}).Settings)
 }
 
-// keyUnseen fails the test where a request meridian host read held the
-// Batch's key, as hex or base64, or a tag the key makes of the cluster,
-// or the member's host, which the coordinator alone knows.
+// keyUnseen fails the test where a request meridian host read held what
+// the coordinator alone knows: the Batch's key, or the Driver's, as hex
+// or base64; a tag the Batch's key makes of the cluster; the member's key,
+// or its hash; or the member's host, as a setting or as its value; or any
+// of the rig's secrets.
 func (br *batchRig) keyUnseen() {
 	data, _ := os.ReadFile(br.requests)
 	tag, err := (&batch.IDs{Scheduler: "slurm", Key: br.key}).Tag("fixture")
 	if err != nil {
 		br.t.Fatal(err)
 	}
+	memberKey, err := br.b.MemberKey(br.m)
+	if err != nil {
+		br.t.Fatal(err)
+	}
+	secrets := []string{tag, memberKey, strings.TrimPrefix(memberKey, "batch-"), `"host":`, `"login"`}
+	for _, key := range [][]byte{br.key, br.d.Key} {
+		secrets = append(secrets, hex.EncodeToString(key), base64.StdEncoding.EncodeToString(key), base64.RawURLEncoding.EncodeToString(key))
+	}
+	if len(data) == 0 {
+		br.t.Error("meridian host read no request: the test's shell logged none")
+	}
 	for line := range strings.Lines(string(data)) {
-		for _, secret := range []string{hex.EncodeToString(br.key), base64.StdEncoding.EncodeToString(br.key), base64.RawURLEncoding.EncodeToString(br.key), tag, `"host":`} {
+		for _, secret := range append(secrets, br.secrets...) {
 			if strings.Contains(line, secret) {
 				br.t.Errorf("meridian host read %q, which holds %q", line, secret)
 			}
@@ -443,6 +459,11 @@ func TestBatchAnotherCluster(t *testing.T) {
 	other := func(name string) {
 		br.cluster.Update(t, func(s *schedtest.State) { s.Cluster = name })
 	}
+	otherTag, err := br.b.IDs.Tag("other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	br.secrets = append(br.secrets, otherTag)
 	other("other")
 	for _, again := range []bool{false, true} {
 		if again {
@@ -537,8 +558,8 @@ func TestMemberCrosses(t *testing.T) {
 		case reflect.Bool:
 			f.SetBool(true)
 		case reflect.Struct:
-			for i := range f.NumField() {
-				fill(f.Field(i))
+			for _, field := range f.Fields() {
+				fill(field)
 			}
 		case reflect.Slice:
 			f.Set(reflect.ValueOf(jsontext.Value(`{"host":"login","partition":"debug"}`)).Convert(f.Type()))

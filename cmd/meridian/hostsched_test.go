@@ -176,3 +176,37 @@ func TestHostSchedulerRefuses(t *testing.T) {
 		t.Errorf("what was refused ran %+v", got)
 	}
 }
+
+// TestHostSchedulerSettings checks that meridian host refuses a scheduler's
+// member whose settings or isolation it can't use, as the coordinator's
+// own driver does, whatever the coordinator checked: probe says so of the
+// member, and place refuses, before any of the scheduler's commands runs.
+func TestHostSchedulerSettings(t *testing.T) {
+	parallel(t)
+	env, sys := runEnv(t), testHost(t)
+	c := schedtest.New(t)
+	for _, tc := range []struct {
+		name, settings, isolation string
+		want                      *problems.Kind
+	}{
+		{"a host", `{"host":"login1","partition":"debug"}`, "host", problems.BackendNotBuilt},
+		{"a key it doesn't take", `{"bogus":1}`, "host", problems.MemberSettingInvalid},
+		{"a directive it refuses", `{"directives":["--wrap=true"]}`, "host", problems.SchedulerDirectiveRefused},
+		{"a container", `{"partition":"debug"}`, "docker", problems.IsolationNotBuilt},
+	} {
+		m := &backend.Member{Name: "cluster", Backend: "slurm", Isolation: tc.isolation, Settings: jsontext.Value(tc.settings)}
+		msg, code := hostSchedDo(t, env, sys, c, hostproto.OpProbe, hostproto.Request{Member: m, Demand: &hostproto.Demand{}})
+		if code != exitOK || msg.Fit == nil || msg.Fit.Problem == nil || msg.Fit.Problem.Code != tc.want.Code() || !msg.Fit.Batch {
+			t.Errorf("%s: probe = %+v, %d; want %s", tc.name, msg.Fit, code, tc.want.Code())
+		}
+		msg, code = hostSchedDo(t, env, sys, c, hostproto.OpPlace, hostproto.Request{Member: m, Place: &hostproto.Place{
+			Attempt: "a1", BootstrapToken: "t", Run: "run1", Store: "store1", Coordinator: hostproto.Endpoint{Address: "/run/c.sock"},
+		}})
+		if code != exitError || msg.Problem == nil || msg.Problem.Code != tc.want.Code() {
+			t.Errorf("%s: place = %+v, %d; want %s", tc.name, msg, code, tc.want.Code())
+		}
+	}
+	if got := c.State(t).Calls; len(got) != 0 {
+		t.Errorf("members the host refuses ran %+v", got)
+	}
+}
