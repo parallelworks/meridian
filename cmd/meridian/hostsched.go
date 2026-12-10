@@ -171,7 +171,7 @@ func (h *hostOp) schedulerStatus(ctx context.Context, req *hostproto.Request) ho
 	}
 	jobs := make([]batch.Watched, len(req.Placements))
 	for i, j := range req.Placements {
-		jobs[i] = batch.Watched{Ref: batch.Ref{Attempt: j.Attempt, Scope: req.Scope, ID: j.ID}, Ended: j.Ended, Stuck: j.Stuck}
+		jobs[i] = batch.Watched{Attempt: j.Attempt, Scope: req.Scope, ID: j.ID, Ended: j.Ended, Stuck: j.Stuck}
 	}
 	var got []batch.Checked
 	if len(jobs) > 0 {

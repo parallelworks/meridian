@@ -17,13 +17,16 @@ import (
 // A host is what the driver learned of the host a connection reaches,
 // once: the binary it put there, what meridian host says of the host, and
 // the host's tag (Driver.tag). ready is closed once it has, and err says
-// why it couldn't.
+// why it couldn't. scope is, for a login node, the cluster its scheduler
+// reaches, as its meridian host last said it, or "", which the Driver's
+// mu guards.
 type host struct {
 	ready  chan struct{}
 	binary hostbin.Binary
 	hello  *hostproto.Hello
 	tag    string
 	err    error
+	scope  string
 }
 
 // host returns what the driver knows of the host conn reaches, t's, which

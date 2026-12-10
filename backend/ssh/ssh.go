@@ -5,7 +5,9 @@
 // meridian host, over exec sessions, in the protocol backend/hostproto
 // documents: the host's local backend probes, places, finds, checks,
 // cancels and forgets the host's workers, as it does on the coordinator's
-// own host (docs/design.md, The ssh backend).
+// own host (docs/design.md, The ssh backend). Over the same connections,
+// a Batch drives a scheduler's Driver (backend/batch) on a cluster's login
+// node, for the slurm backend's members that name it.
 //
 // # Members
 //
@@ -359,30 +361,45 @@ func (d *Driver) runOn(ctx context.Context, conn *sshconn.Conn, t sshconn.Target
 // that would end a worker with the session that started it
 // (problems.SSHWorkerWouldBeKilled), is the Fit's.
 func (d *Driver) Probe(ctx context.Context, m *backend.Member, demand backend.Demand) (backend.Fit, error) {
-	fit := func(err error) (backend.Fit, error) {
-		if p := asProblem(err); p != nil {
-			return backend.Fit{Problem: p}, nil //nolint:nilerr // what is wrong with the member is the Fit's, not the call's
-		}
-		return backend.Fit{}, err
-	}
 	t, err := targetOf(m)
 	if err != nil {
-		return fit(err)
+		return fitOf(err)
 	}
-	conn, err := d.reach(ctx, t, demand.Tries)
+	return d.probe(ctx, t, &hostproto.Request{Member: hostMember(m), Demand: hostproto.DemandOf(demand)}, demand.Tries, nil)
+}
+
+// probe asks meridian host on t's host, once the driver has reached it,
+// with one try at most for a job that has seen tries failures to (reach),
+// whether req's member can run its job, or, where fits keeps what it said
+// of the same within its while, answers as it did. A problem on the way is
+// the Fit's.
+func (d *Driver) probe(ctx context.Context, t sshconn.Target, req *hostproto.Request, tries int, fits *fitCache) (backend.Fit, error) {
+	conn, err := d.reach(ctx, t, tries)
 	if err != nil {
-		return fit(err)
+		return fitOf(err)
 	}
-	msg, _, err := d.run(ctx, t, conn, hostproto.OpProbe, func(*host) (*hostproto.Request, error) {
-		return &hostproto.Request{Member: hostMember(m), Demand: hostproto.DemandOf(demand)}, nil
-	})
+	if fit, ok := fits.get(t, req); ok {
+		return fit, nil
+	}
+	msg, _, err := d.run(ctx, t, conn, hostproto.OpProbe, func(*host) (*hostproto.Request, error) { return req, nil })
 	if err != nil {
-		return fit(err)
+		return fitOf(err)
 	}
 	if msg.Fit == nil {
 		return backend.Fit{}, errors.New("ssh: meridian host's probe gave no fit")
 	}
-	return msg.Fit.Fit(), nil
+	fit := msg.Fit.Fit()
+	fits.put(t, req, fit)
+	return fit, nil
+}
+
+// fitOf returns the Fit of a member that err keeps from running a job, for
+// a problem, or err.
+func fitOf(err error) (backend.Fit, error) {
+	if p := asProblem(err); p != nil {
+		return backend.Fit{Problem: p}, nil //nolint:nilerr // what is wrong with the member is the Fit's, not the call's
+	}
+	return backend.Fit{}, err
 }
 
 // Place starts a worker for the attempt on m's host, through meridian host,

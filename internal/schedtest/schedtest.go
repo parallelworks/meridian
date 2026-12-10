@@ -174,10 +174,13 @@ type Call struct {
 }
 
 // A Failure is what a command that fails prints on its standard error,
-// and its exit status.
+// and its exit status. Where Arg isn't "", it is only of a call with that
+// argument, as --parsable, which a call without it, as sbatch --version,
+// passes by.
 type Failure struct {
 	Stderr string `json:"stderr"`
 	Exit   int    `json:"exit"`
+	Arg    string `json:"arg,omitzero"`
 }
 
 // live are the states of a job that hasn't ended.

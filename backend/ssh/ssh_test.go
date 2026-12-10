@@ -31,6 +31,7 @@ import (
 	"github.com/parallelworks/meridian/backend/ssh/internal/hostbin"
 	"github.com/parallelworks/meridian/backend/ssh/internal/sshconn"
 	"github.com/parallelworks/meridian/internal/kindtest"
+	"github.com/parallelworks/meridian/internal/schedtest"
 	"github.com/parallelworks/meridian/internal/sshtest"
 	"github.com/parallelworks/meridian/problems"
 )
@@ -58,6 +59,9 @@ var built struct {
 var buildDir string
 
 func TestMain(m *testing.M) {
+	// The fake Slurm cluster's commands, on a login node's PATH, are this
+	// binary.
+	schedtest.Main()
 	var err error
 	if buildDir, err = os.MkdirTemp("", "meridian-ssh-test-"); err != nil {
 		fmt.Fprintln(os.Stderr, err)

@@ -1,0 +1,505 @@
+package ssh
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json/jsontext"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/meridian/backend"
+	"github.com/parallelworks/meridian/backend/batch"
+	"github.com/parallelworks/meridian/backend/hostproto"
+	"github.com/parallelworks/meridian/backend/slurm"
+	"github.com/parallelworks/meridian/internal/kindtest"
+	"github.com/parallelworks/meridian/internal/schedtest"
+	"github.com/parallelworks/meridian/internal/sshtest"
+	"github.com/parallelworks/meridian/problems"
+)
+
+// loggedSh runs sh as the test's server runs it, /bin/sh -s, with the
+// script it reads first; and for meridian host, adds each line it reads
+// next, its request, to $REQUEST_LOG, as it passes it on.
+const loggedSh = `#!/bin/sh
+IFS= read -r script
+case $script in
+*" host "*)
+	{
+		printf '%s\n' "$script"
+		while IFS= read -r line; do
+			printf '%s\n' "$line" >>"$REQUEST_LOG"
+			printf '%s\n' "$line"
+		done
+	} | /bin/sh "$@"
+	;;
+*)
+	{
+		printf '%s\n' "$script"
+		cat
+	} | /bin/sh "$@"
+	;;
+esac
+`
+
+// A batchRig is a login node, the test's own machine through a test SSH
+// server, whose PATH finds a fake Slurm cluster's commands, at the alias
+// login of an SSH config, which the rig's Driver reads with ssh -G; and a
+// Batch that reaches it through that Driver, with the member m. requests
+// holds every request meridian host read there.
+type batchRig struct {
+	*rig
+	cluster  *schedtest.Cluster
+	b        *Batch
+	key      []byte
+	m        *backend.Member
+	requests string
+}
+
+// newBatchRig starts a login node of a cluster that holds every job, as
+// opts set it up, and a Batch that reaches it.
+func newBatchRig(t *testing.T, opts ...func(*schedtest.State)) *batchRig {
+	t.Helper()
+	needPrivateAddress(t)
+	ssh, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skip("no ssh client to read the SSH config with")
+	}
+	c := schedtest.New(t, append([]func(*schedtest.State){func(s *schedtest.State) { s.Hold = true }}, opts...)...)
+	dir := t.TempDir()
+	sh, requests := filepath.Join(dir, "sh"), filepath.Join(dir, "requests")
+	if err := os.WriteFile(sh, []byte(loggedSh), 0o700); err != nil { //nolint:gosec // a shell, which runs
+		t.Fatal(err)
+	}
+	r := newRig(t, func(o *sshtest.Options) {
+		o.Sh = sh
+		o.Env = append(o.Env, "REQUEST_LOG="+requests)
+		// The cluster's commands, first on the login node's PATH.
+		for _, kv := range c.Env(nil) {
+			if strings.HasPrefix(kv, "PATH=") || strings.HasPrefix(kv, schedtest.EnvState+"=") {
+				o.Env = append(o.Env, kv)
+			}
+		}
+	})
+	config := filepath.Join(r.client, ".ssh", "config")
+	write(t, config, fmt.Appendf(nil, `Host login
+  HostName %s
+  Port %s
+Host *
+  IdentityFile %s
+  IdentitiesOnly yes
+  IdentityAgent none
+  UserKnownHostsFile %s
+  GlobalKnownHostsFile /dev/null
+`, r.server.Host(), r.server.Port(), filepath.Join(r.client, ".ssh", "id_ecdsa"), filepath.Join(r.client, ".ssh", "known_hosts")))
+	r.d.Pool.Dialer.SSH, r.d.Pool.Dialer.ConfigFile = ssh, config
+	key := make([]byte, batch.MinKeyLen)
+	_, _ = rand.Read(key)
+	br := &batchRig{rig: r, cluster: c, key: key, requests: requests}
+	br.b = br.batch()
+	br.m = &backend.Member{Name: "cluster", Backend: "slurm", Isolation: "host", Settings: jsontext.Value(`{"host":"login","partition":"debug"}`)}
+	t.Cleanup(br.keyUnseen)
+	return br
+}
+
+// batch returns a new Batch of the rig's Driver, and its key, as a
+// coordinator that started again, with no snapshot of the login node's
+// jobs yet, makes.
+func (br *batchRig) batch() *Batch {
+	return NewBatch(br.d, "slurm", br.key, (&slurm.Scheduler{}).Settings)
+}
+
+// keyUnseen fails the test where a request meridian host read held the
+// Batch's key, as hex or base64, or a tag the key makes of the cluster,
+// or the member's host, which the coordinator alone knows.
+func (br *batchRig) keyUnseen() {
+	data, _ := os.ReadFile(br.requests)
+	tag, err := (&batch.IDs{Scheduler: "slurm", Key: br.key}).Tag("fixture")
+	if err != nil {
+		br.t.Fatal(err)
+	}
+	for line := range strings.Lines(string(data)) {
+		for _, secret := range []string{hex.EncodeToString(br.key), base64.StdEncoding.EncodeToString(br.key), base64.RawURLEncoding.EncodeToString(br.key), tag, `"host":`} {
+			if strings.Contains(line, secret) {
+				br.t.Errorf("meridian host read %q, which holds %q", line, secret)
+			}
+		}
+	}
+}
+
+// helpers counts the sessions of meridian host op the server ran.
+func (br *batchRig) helpers(op string) int { return br.count(" host " + op) }
+
+// placeJob places the attempt through the rig's Batch.
+func (br *batchRig) placeJob(attempt string) backend.Placement {
+	br.t.Helper()
+	var p backend.Placement
+	err := askAgain(br.t, func() (err error) {
+		p, err = br.b.Place(ctx(br.t, time.Minute), br.m, backend.PlaceRequest{
+			Attempt: attempt, Run: "run1", Name: "meridian-run1-job",
+			Coordinator:    backend.Endpoint{Address: filepath.Join(br.home, "coordinator.sock")},
+			BootstrapToken: "token-" + attempt, TimeoutSeconds: 600,
+		})
+		return err
+	})
+	if err != nil {
+		br.t.Fatalf("Place(%s): %v", attempt, err)
+	}
+	return p
+}
+
+// checkJob checks p through b, and fails the test unless it is in the
+// state want.
+func (br *batchRig) checkJob(b *Batch, p backend.Placement, want backend.State) backend.Status {
+	br.t.Helper()
+	var st backend.Status
+	err := askAgain(br.t, func() (err error) {
+		st, err = b.Check(ctx(br.t, time.Minute), br.m, p)
+		return err
+	})
+	if err != nil || st.State != want {
+		br.t.Fatalf("Check gives %+v, %v, want state %d", st, err, want)
+	}
+	return st
+}
+
+// jobOf returns the scheduler's ID of a placement's job.
+func jobOf(t *testing.T, p backend.Placement) int {
+	t.Helper()
+	_, id, _ := strings.Cut(p.ID, "/")
+	n, err := strconv.Atoi(id)
+	if err != nil {
+		t.Fatalf("the placement %+v holds no job's ID", p)
+	}
+	return n
+}
+
+// needPrivateAddress skips a test whose login node must have a private
+// address for its workers, as a scheduler's Probe asks, where it has none,
+// but in CI, which must run it.
+func needPrivateAddress(t *testing.T) {
+	t.Helper()
+	addrs, err := batch.InterfaceAddresses()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(addrs, func(p netip.Prefix) bool { return p.Addr().IsPrivate() }) {
+		return
+	}
+	if os.Getenv("CI") != "" {
+		t.Fatal("this machine has no private address for a scheduler's workers to reach the coordinator at")
+	}
+	t.Skip("this machine has no private address for a scheduler's workers to reach the coordinator at")
+}
+
+// TestBatch checks a slurm member whose login node is another host, from
+// start to end, through meridian host there: Probe says it can start a job
+// now, and a second Probe, as the coordinator's as it places the job, asks
+// the login node nothing; Place submits the job, in the home the cluster's
+// nodes share, without the bootstrap token in any command, and gives a
+// placement whose ID tags the cluster by the coordinator's key; Find finds
+// it; Check says it is queued, then running; Cancel withdraws it, which
+// Check then says; and Forget removes its submission. meridian host reads
+// neither the key, nor the member's host.
+func TestBatch(t *testing.T) {
+	br := newBatchRig(t)
+	var fit backend.Fit
+	err := askAgain(t, func() (err error) {
+		fit, err = br.b.Probe(ctx(t, time.Minute), br.m, backend.Demand{TimeoutSeconds: 600})
+		return err
+	})
+	if err != nil || fit.Problem != nil || fit.Availability != backend.StartsNow || !fit.Batch {
+		t.Fatalf("the fit is %+v, %v", fit, err)
+	}
+	probes, estimates := br.helpers(hostproto.OpProbe), len(br.cluster.Calls(t, "sbatch"))
+	if again, err := br.b.Probe(ctx(t, time.Minute), br.m, backend.Demand{TimeoutSeconds: 600, Parked: []string{"a0"}}); err != nil || again != fit {
+		t.Errorf("a second probe gives %+v, %v", again, err)
+	}
+	if br.helpers(hostproto.OpProbe) != probes || len(br.cluster.Calls(t, "sbatch")) != estimates {
+		t.Error("a second probe of the same within its while asked the login node again")
+	}
+	if _, err := br.b.Probe(ctx(t, time.Minute), br.m, backend.Demand{TimeoutSeconds: 1200}); err != nil || br.helpers(hostproto.OpProbe) != probes+1 {
+		t.Errorf("a probe of another demand: %d sessions, %v", br.helpers(hostproto.OpProbe)-probes, err)
+	}
+
+	p := br.placeJob("attempt-1")
+	tag, err := br.b.IDs.Tag("fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := filepath.Join(br.home, ".local", "state", "meridian", "runs")
+	if !strings.HasPrefix(p.ID, "job:"+tag+"/") || p.WorkerDigest != built.digest || filepath.Dir(p.RunDir) != runs {
+		t.Errorf("the placement is %+v", p)
+	}
+	for _, c := range slices.Concat(br.server.Commands(), br.server.Scripts()) {
+		if strings.Contains(c, "token-attempt-1") {
+			t.Errorf("a command or its script holds the bootstrap token: %q", c)
+		}
+	}
+	sub := filepath.Join(br.home, ".local", "state", "meridian", "batch", "attempt-1", "1")
+	if _, err := os.Stat(filepath.Join(sub, batch.TokenFile)); err != nil {
+		t.Errorf("the job's token: %v", err)
+	}
+	found, ok, err := br.b.Find(ctx(t, time.Minute), br.m, "attempt-1")
+	if err != nil || !ok || found != p {
+		t.Errorf("Find gives %+v, %v, %v, want %+v", found, ok, err, p)
+	}
+	if _, ok, err := br.b.Find(ctx(t, time.Minute), br.m, "attempt-2"); ok || err != nil {
+		t.Errorf("Find of an attempt never placed gives %v, %v", ok, err)
+	}
+	br.checkJob(br.b, p, backend.Queued)
+	// Running, as a process of its own, which a cancel signals.
+	job := exec.Command("sleep", "60") //nolint:noctx // killed as the test ends
+	if err := job.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = job.Process.Kill(); _ = job.Wait() })
+	br.cluster.SetJob(t, jobOf(t, p), func(j *schedtest.Job) {
+		j.State, j.Reason, j.Start, j.PID = "RUNNING", "None", time.Now(), job.Process.Pid
+	})
+	br.checkJob(br.batch(), p, backend.Running)
+	if err := br.b.Forget(ctx(t, time.Minute), br.m, p); err == nil {
+		t.Error("Forget forgot a job that runs")
+	}
+	if err := br.b.Cancel(ctx(t, time.Minute), br.m, p); err != nil {
+		t.Fatal(err)
+	}
+	if st := br.checkJob(br.batch(), p, backend.Dead); st.End != backend.EndWithdrawn {
+		t.Errorf("a cancelled job's end is %q", st.End)
+	}
+	if err := br.b.Forget(ctx(t, time.Minute), br.m, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(sub); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the forgotten job's submission: %v", err)
+	}
+}
+
+// TestBatchRefused checks that what the login node's scheduler refuses is
+// the member's problem: a job sbatch won't take, as of an account the
+// partition doesn't allow, as it is placed (scheduler_rejected), and a
+// directive whose constraint no node has, as it is probed; and a directive
+// sbatch would read otherwise, which the coordinator refuses itself,
+// without asking the login node.
+func TestBatchRefused(t *testing.T) {
+	br := newBatchRig(t, func(s *schedtest.State) {
+		s.TestOnly = schedtest.TestOnly{Stderr: "sbatch: error: Batch job submission failed: Invalid feature specification\n", Exit: 1}
+	})
+	br.m.Settings = jsontext.Value(`{"host":"login","partition":"debug","directives":["--constraint=nope"]}`)
+	var fit backend.Fit
+	err := askAgain(t, func() (err error) {
+		fit, err = br.b.Probe(ctx(t, time.Minute), br.m, backend.Demand{TimeoutSeconds: 600})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kindtest.Want(t, fit.Problem, problems.SchedulerRejected); got.Params["member"] != "cluster" || !strings.Contains(fmt.Sprint(got.Params["reason"]), "Invalid feature") {
+		t.Errorf("a refused directive's problem is %v", got.Params)
+	}
+
+	br.cluster.Update(t, func(s *schedtest.State) {
+		s.Fail = map[string][]schedtest.Failure{"sbatch": {{Stderr: "sbatch: error: Batch job submission failed: Invalid account or account/partition combination specified\n", Exit: 1, Arg: "--parsable"}}}
+	})
+	_, err = br.b.Place(ctx(t, time.Minute), br.m, backend.PlaceRequest{
+		Attempt: "attempt-1", Run: "run1", Coordinator: backend.Endpoint{Address: "/run/c.sock"}, BootstrapToken: "token", TimeoutSeconds: 600,
+	})
+	kindtest.Want(t, err, problems.SchedulerRejected)
+	if _, err := os.Lstat(filepath.Join(br.home, ".local", "state", "meridian", "batch", "attempt-1", "1")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a refused job's submission: %v", err)
+	}
+
+	sessions := len(br.server.Commands())
+	wrap := *br.m
+	wrap.Settings = jsontext.Value(`{"host":"login","directives":["--wrap=true"]}`)
+	fit, err = br.b.Probe(ctx(t, time.Minute), &wrap, backend.Demand{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kindtest.Want(t, fit.Problem, problems.SchedulerDirectiveRefused)
+	if len(br.server.Commands()) != sessions {
+		t.Error("a member whose settings the coordinator refuses was probed on its login node")
+	}
+}
+
+// TestBatchSessions checks that the checks of many attempts on a login
+// node, at once, run one session of meridian host status, which asks the
+// queue once about them all; and that checks within 15 seconds of it run
+// none.
+func TestBatchSessions(t *testing.T) {
+	br := newBatchRig(t)
+	var ps []backend.Placement
+	for i := range 25 {
+		ps = append(ps, br.placeJob("attempt-"+strconv.Itoa(i)))
+	}
+	// The Batch that placed them watches them all: the first check's
+	// refresh asks about every one.
+	b := br.b
+	sessions, queue := br.helpers(hostproto.OpStatus), len(br.cluster.Calls(t, "squeue"))
+	var wg sync.WaitGroup
+	for _, p := range ps {
+		wg.Go(func() {
+			if st, err := b.Check(ctx(t, time.Minute), br.m, p); err != nil || st.State != backend.Queued {
+				t.Errorf("%s: %+v, %v", p.Attempt, st, err)
+			}
+		})
+	}
+	wg.Wait()
+	if got := br.helpers(hostproto.OpStatus) - sessions; got != 1 {
+		t.Errorf("25 checks at once ran %d sessions of status", got)
+	}
+	calls := br.cluster.Calls(t, "squeue")
+	if got := len(calls) - queue; got != 1 || !slices.ContainsFunc(calls[len(calls)-1], func(a string) bool { return strings.Count(a, ",") == 24 }) {
+		t.Errorf("25 checks at once ran squeue %d times, last %q", got, calls[len(calls)-1])
+	}
+	for _, p := range ps[:5] {
+		if _, err := b.Check(ctx(t, time.Minute), br.m, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := br.helpers(hostproto.OpStatus) - sessions; got != 1 {
+		t.Errorf("checks within 15 seconds ran %d sessions of status in all", got)
+	}
+
+	// More than a status takes are asked about in as many sessions as it
+	// takes, each answer in its place.
+	many := make([]batch.Watched, hostproto.MaxPlacements+1)
+	for i := range many {
+		many[i] = batch.Watched{Attempt: "gone-" + strconv.Itoa(i), Scope: "fixture", ID: strconv.Itoa(100000 + i)}
+	}
+	many[hostproto.MaxPlacements] = batch.Watched{Attempt: ps[0].Attempt, Scope: "fixture", ID: strconv.Itoa(jobOf(t, ps[0]))}
+	sessions = br.helpers(hostproto.OpStatus)
+	got, err := (batchLogin{b}).Statuses(ctx(t, time.Minute), br.m, many)
+	if err != nil || len(got) != len(many) {
+		t.Fatalf("a status of %d jobs gives %d, %v", len(many), len(got), err)
+	}
+	if n := br.helpers(hostproto.OpStatus) - sessions; n != 2 {
+		t.Errorf("a status of %d jobs ran %d sessions", len(many), n)
+	}
+	if got[0].Err == nil || got[0].Status.State != backend.Unknown || got[0].Ended.IsZero() {
+		t.Errorf("a job gone without records: %+v", got[0])
+	}
+	if last := got[len(got)-1]; last.Err != nil || last.Status.State != backend.Queued {
+		t.Errorf("the last job, in a session of its own: %+v", last)
+	}
+}
+
+// TestBatchAnotherLoginNode checks a connection made again that reaches
+// another login node of the same cluster, with the same shared home, as
+// a cluster's login nodes behind one name are: job IDs are the cluster's,
+// so it checks, cancels and forgets a job placed through the first as the
+// first would.
+func TestBatchAnotherLoginNode(t *testing.T) {
+	br := newBatchRig(t)
+	var node sync.Mutex
+	machine := "login1"
+	br.d.hello = func(h *hostproto.Hello) {
+		node.Lock()
+		defer node.Unlock()
+		h.MachineID += "-" + machine
+		h.Host = machine
+	}
+	p := br.placeJob("attempt-1")
+	node.Lock()
+	machine = "login2"
+	node.Unlock()
+	br.server.SetEnv("MERIDIAN_STATE_DIR=" + t.TempDir())
+	br.server.Drop()
+	br.checkJob(br.batch(), p, backend.Queued)
+	if err := br.b.Cancel(ctx(t, time.Minute), br.m, p); err != nil {
+		t.Fatalf("Cancel through another login node: %v", err)
+	}
+	if st := br.checkJob(br.batch(), p, backend.Dead); st.End != backend.EndWithdrawn {
+		t.Errorf("a job cancelled through another login node: %+v", st)
+	}
+	if err := br.b.Forget(ctx(t, time.Minute), br.m, p); err != nil {
+		t.Fatalf("Forget through another login node: %v", err)
+	}
+}
+
+// TestBatchAnotherCluster checks a login node whose name now reaches
+// another cluster than a job's: Check gives Unknown, with
+// scheduler_placement_elsewhere, of the member's host, and Cancel and
+// Forget give it too, and cancel nothing; whether the connection was made
+// again, and the cluster learned again, or not, where meridian host finds
+// it so. Back on the job's cluster, it checks as before.
+func TestBatchAnotherCluster(t *testing.T) {
+	br := newBatchRig(t)
+	p := br.placeJob("attempt-1")
+	br.checkJob(br.batch(), p, backend.Queued)
+	other := func(name string) {
+		br.cluster.Update(t, func(s *schedtest.State) { s.Cluster = name })
+	}
+	other("other")
+	for _, again := range []bool{false, true} {
+		if again {
+			br.server.Drop()
+		}
+		b := br.batch()
+		var st backend.Status
+		err := askAgain(t, func() (err error) {
+			st, err = b.Check(ctx(t, time.Minute), br.m, p)
+			return err
+		})
+		if kindtest.Want(t, err, problems.SchedulerPlacementElsewhere); st.State != backend.Unknown {
+			t.Errorf("on another cluster (connected again: %v), Check gives %+v", again, st)
+		}
+		kindtest.Want(t, b.Cancel(ctx(t, time.Minute), br.m, p), problems.SchedulerPlacementElsewhere)
+		kindtest.Want(t, b.Forget(ctx(t, time.Minute), br.m, p), problems.SchedulerPlacementElsewhere)
+	}
+	if got := br.cluster.Calls(t, "scancel"); len(got) != 0 {
+		t.Errorf("a job on another cluster was cancelled: %q", got)
+	}
+	other("fixture")
+	br.server.Drop()
+	br.checkJob(br.batch(), p, backend.Queued)
+}
+
+// TestBatchNames checks the Batch's names: a member's key, by its login
+// node alone, the same for members of other partitions, other for another
+// login node, and holding none of it; and what meridian host is given of a
+// member: its settings, but its host.
+func TestBatchNames(t *testing.T) {
+	d := &Driver{Key: make([]byte, MinKeyLen)}
+	b := NewBatch(d, "slurm", make([]byte, batch.MinKeyLen), (&slurm.Scheduler{}).Settings)
+	key := func(settings string) string {
+		t.Helper()
+		k, err := b.MemberKey(&backend.Member{Name: "m", Backend: "slurm", Settings: jsontext.Value(settings)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	a := key(`{"host":"login.example.org","partition":"debug"}`)
+	if other := key(`{"host":"login.example.org","partition":"gpu","account":"x"}`); other != a {
+		t.Errorf("members of one login node have the keys %s and %s", a, other)
+	}
+	if other := key(`{"host":"login2.example.org"}`); other == a {
+		t.Error("members of two login nodes have one key")
+	}
+	if !strings.HasPrefix(a, "batch-") || len(a) != 38 || strings.Contains(a, "login") {
+		t.Errorf("the key is %s", a)
+	}
+	if ssh, err := d.Name(member(t, "s", map[string]any{"remoteHost": "login.example.org"})); err != nil || strings.TrimPrefix(ssh, "ssh-") == strings.TrimPrefix(a, "batch-") {
+		t.Errorf("an ssh member of the same host is named %s, %v", ssh, err)
+	}
+	m := &backend.Member{Name: "m", Backend: "slurm", Isolation: "host", Settings: jsontext.Value(`{"partition":"debug","host":"login.example.org","account":"x"}`)}
+	hm, err := schedulerMember(m)
+	if err != nil || string(hm.Settings) != `{"account":"x","partition":"debug"}` || hm.Name != "m" || hm.Isolation != "host" {
+		t.Errorf("meridian host is given %+v, %v", hm, err)
+	}
+	if string(m.Settings) != `{"partition":"debug","host":"login.example.org","account":"x"}` {
+		t.Errorf("the member's own settings became %s", m.Settings)
+	}
+}
