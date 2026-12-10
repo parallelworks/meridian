@@ -174,10 +174,22 @@ func (l batchLogin) PlaceJob(ctx context.Context, m *backend.Member, req backend
 	if err != nil {
 		return batch.Placed{}, err
 	}
-	if msg.Placement == nil || msg.Placement.Attempt != req.Attempt || msg.Scope == "" {
-		return batch.Placed{}, errors.New("ssh: meridian host's place gave no placement of the attempt, or no cluster")
+	placed, err := placedOf(msg, req.Attempt)
+	if err != nil {
+		return batch.Placed{}, err
 	}
 	l.b.ssh.setScope(h, msg.Scope)
+	return placed, nil
+}
+
+// placedOf returns the placement of the attempt that msg, meridian host's
+// place or find, gives: one of the attempt, of a job's ID, on a cluster,
+// or else none, an error, as a placement of an ID that isn't a job's
+// could never be checked or cancelled.
+func placedOf(msg *hostproto.Message, attempt string) (batch.Placed, error) {
+	if msg.Placement == nil || msg.Placement.Attempt != attempt || !batch.ValidJob(msg.Placement.ID) || msg.Scope == "" {
+		return batch.Placed{}, errors.New("ssh: meridian host gave no placement of the attempt, no job's ID, or no cluster")
+	}
 	return batch.Placed{Placement: *msg.Placement, Scope: msg.Scope}, nil
 }
 
@@ -194,11 +206,12 @@ func (l batchLogin) FindJob(ctx context.Context, m *backend.Member, attempt stri
 	if err != nil || !msg.Found {
 		return batch.Placed{}, false, err
 	}
-	if msg.Placement == nil || msg.Placement.Attempt != attempt || msg.Scope == "" {
-		return batch.Placed{}, false, errors.New("ssh: meridian host's find gave no placement of the attempt, or no cluster")
+	placed, err := placedOf(msg, attempt)
+	if err != nil {
+		return batch.Placed{}, false, err
 	}
 	l.b.ssh.setScope(h, msg.Scope)
-	return batch.Placed{Placement: *msg.Placement, Scope: msg.Scope}, true, nil
+	return placed, true, nil
 }
 
 // Scope says which cluster the scheduler on m's login node reaches, as

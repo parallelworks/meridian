@@ -68,8 +68,13 @@ func (n *IDs) Check() error {
 	return err
 }
 
-// Of returns the ID of the placement of the job id on the cluster scope.
+// Of returns the ID of the placement of the job id on the cluster scope:
+// an error for an ID no scheduler gives, or no cluster, as a login node's
+// answer could hold, whose placement could never be checked or cancelled.
 func (n *IDs) Of(scope, id string) (string, error) {
+	if !ValidJob(id) || scope == "" {
+		return "", fmt.Errorf("batch: %q on the cluster %q is no job a placement can name", id, scope)
+	}
 	tag, err := n.Tag(scope)
 	if err != nil {
 		return "", err

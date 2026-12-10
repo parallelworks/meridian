@@ -343,6 +343,46 @@ func TestRemoteAnswers(t *testing.T) {
 	}
 }
 
+// A placingLogin is a Login whose PlaceJob and FindJob give placed.
+type placingLogin struct {
+	Login
+	placed Placed
+}
+
+func (l placingLogin) PlaceJob(context.Context, *backend.Member, backend.PlaceRequest) (Placed, error) {
+	return l.placed, nil
+}
+
+func (l placingLogin) FindJob(context.Context, *backend.Member, string) (Placed, bool, error) {
+	return l.placed, true, nil
+}
+
+// TestRemoteJobIDs checks that a login node's placement is named only
+// where it has a job's ID and a cluster: an empty ID would make a
+// placement's ID that nothing could parse, whose job could never be
+// checked or cancelled; such an answer is an error, and no placement.
+func TestRemoteJobIDs(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	_, r := newSessionLogin(t, f)
+	for _, placed := range []Placed{
+		{Placement: backend.Placement{Attempt: "a1", ID: ""}, Scope: "test"},
+		{Placement: backend.Placement{Attempt: "a1", ID: "--all"}, Scope: "test"},
+		{Placement: backend.Placement{Attempt: "a1", ID: "7"}, Scope: ""},
+	} {
+		r.Login = placingLogin{Login: r.Login, placed: placed}
+		if p, err := r.Place(t.Context(), remoteMember, backend.PlaceRequest{Attempt: "a1"}); err == nil {
+			t.Errorf("%+v placed %+v", placed, p)
+		}
+		if p, ok, err := r.Find(t.Context(), remoteMember, "a1"); err == nil || ok {
+			t.Errorf("%+v found %+v, %v", placed, p, ok)
+		}
+		if id, err := r.IDs.Of(placed.Scope, placed.Placement.ID); err == nil {
+			t.Errorf("%+v is named %s", placed, id)
+		}
+	}
+}
+
 // TestRemoteElsewhere checks a login node whose scheduler now reaches
 // another cluster than a job's: Check gives Unknown, with
 // scheduler_placement_elsewhere, which names the member's login node, and

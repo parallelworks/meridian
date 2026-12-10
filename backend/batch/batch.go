@@ -468,6 +468,9 @@ func parseID(s string) (tag, id string, ok bool) {
 // command could read as an option.
 var jobPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
 
+// ValidJob reports whether id can be a scheduler's job's ID (jobPattern).
+func ValidJob(id string) bool { return jobPattern.MatchString(id) }
+
 // hash returns the keyed hash of what, which names it without saying it.
 func (d *Driver) hash(what string) (string, error) { return keyedHash(d.Key, what) }
 
@@ -1109,7 +1112,7 @@ func (d *Driver) Scope(ctx context.Context) (string, error) {
 // cluster info describes, or "" where none says so: a job on another is
 // problems.SchedulerPlacementElsewhere, as placement says.
 func (d *Driver) submission(info *Info, r Ref) (string, error) {
-	if !jobPattern.MatchString(r.ID) {
+	if !ValidJob(r.ID) {
 		return "", fmt.Errorf("batch: %q isn't a job's ID", r.ID)
 	}
 	if r.Scope != info.Cluster {

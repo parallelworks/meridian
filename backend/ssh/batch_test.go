@@ -622,3 +622,26 @@ func TestCheckedOf(t *testing.T) {
 		t.Errorf("fewer answers than jobs give %+v, %v", got, err)
 	}
 }
+
+// TestPlacedOf checks that the Batch takes meridian host's placement only
+// where it is of the attempt, has a job's ID, and says the cluster.
+func TestPlacedOf(t *testing.T) {
+	placement := func(attempt, id string) *backend.Placement {
+		return &backend.Placement{Attempt: attempt, ID: id, WorkerDigest: "sha256:00"}
+	}
+	got, err := placedOf(&hostproto.Message{Placement: placement("a1", "7"), Scope: "c"}, "a1")
+	if err != nil || got.Placement.ID != "7" || got.Scope != "c" {
+		t.Errorf("a placement gives %+v, %v", got, err)
+	}
+	for what, msg := range map[string]*hostproto.Message{
+		"none":            {Scope: "c"},
+		"another attempt": {Placement: placement("a2", "7"), Scope: "c"},
+		"no ID":           {Placement: placement("a1", ""), Scope: "c"},
+		"an option":       {Placement: placement("a1", "--all"), Scope: "c"},
+		"no cluster":      {Placement: placement("a1", "7")},
+	} {
+		if got, err := placedOf(msg, "a1"); err == nil {
+			t.Errorf("%s gives %+v", what, got)
+		}
+	}
+}
