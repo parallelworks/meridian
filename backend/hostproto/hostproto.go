@@ -56,10 +56,12 @@
 // ID and the name of the cluster it is on, its scope, as the scheduler
 // says it (backend/batch's Ref): the coordinator names placements with a
 // key that never leaves it. place and find say the scope the job is on;
-// check, cancel and forget are given it, in Scope, and refuse a job of
+// status, cancel and forget are given it, in Scope, and refuse a job of
 // another than the helper's scheduler reaches
-// (scheduler_placement_elsewhere); and status says it, of each job it is
-// asked about, or, asked about none, only which it reaches.
+// (scheduler_placement_elsewhere); and status says it too, with each
+// job's answer, which names the job, or, asked about none, only says
+// which it reaches. A scheduler's member's placements are checked with
+// status, never check.
 package hostproto
 
 import (
