@@ -312,13 +312,21 @@ func TestRemoteElsewhere(t *testing.T) {
 func TestStatuses(t *testing.T) {
 	t.Parallel()
 	f := newFake()
-	d, clock := newDriver(t, f)
-	_, _ = place(t, d, "a1")
-	_, _ = place(t, d, "a2")
+	placer, clock := newDriver(t, f)
+	_, _ = place(t, placer, "a1")
+	_, _ = place(t, placer, "a2")
 	f.set("101", JobStatus{State: backend.Running})
 	delete(f.queue, "102")
+	// Another process's driver, as each of meridian host's sessions is,
+	// which watches nothing yet.
+	session := func(now func() time.Time) *Driver {
+		d, _ := newDriver(t, f)
+		d.Dir = placer.Dir
+		d.timing.now = now
+		return d
+	}
 	calls := f.calls()
-	got, err := d.Statuses(t.Context(), []Watched{
+	got, err := session(clock.now).Statuses(t.Context(), []Watched{
 		{Attempt: "a1", Scope: "test", ID: "101"},
 		{Attempt: "a1", Scope: "other", ID: "101"},
 		{Attempt: "a2", Scope: "test", ID: "--all"},
@@ -341,11 +349,8 @@ func TestStatuses(t *testing.T) {
 		t.Errorf("the queue was asked %d times, last about %v", f.calls()-calls, f.statuses[len(f.statuses)-1])
 	}
 
-	// Another process's driver, given when the first found it gone.
-	other, _ := newDriver(t, f)
-	other.Dir = d.Dir
-	other.timing.now = func() time.Time { return clock.now().Add(defaultTiming.grace) }
-	again, err := other.Statuses(t.Context(), []Watched{{Attempt: "a2", Scope: "test", ID: "102", Ended: got[3].Ended}})
+	// Another, given when the first found it gone.
+	again, err := session(func() time.Time { return clock.now().Add(defaultTiming.grace) }).Statuses(t.Context(), []Watched{{Attempt: "a2", Scope: "test", ID: "102", Ended: got[3].Ended}})
 	if err != nil || again[0].Err != nil || again[0].Status.State != backend.Dead {
 		t.Fatalf("its grace over, in another process: %+v, %v", again, err)
 	}
