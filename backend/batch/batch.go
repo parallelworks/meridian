@@ -143,8 +143,9 @@ type Scheduler interface {
 
 // Settings are a member's settings, as its scheduler decodes them.
 type Settings struct {
-	// Host is the login node, an ssh alias or a host name, which a later
-	// release reaches over SSH; "" for this machine.
+	// Host is the login node, an ssh alias or a host name, which a Remote
+	// drives from the coordinator, as the ssh backend's Batch does over
+	// SSH; "" for this machine.
 	Host string
 	// Partition is the partition, or a PBS queue, or "" for the cluster's
 	// default.
