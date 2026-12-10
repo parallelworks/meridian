@@ -248,6 +248,10 @@ func (l batchLogin) Scope(ctx context.Context, m *backend.Member) (string, error
 // asks the scheduler about them all at once. What each says of a job is
 // the job's own: a problem, or an error, of one leaves the others be.
 func (l batchLogin) Statuses(ctx context.Context, m *backend.Member, jobs []batch.Watched) ([]batch.Checked, error) {
+	// A status names one cluster, which its placements are all on.
+	if len(jobs) > 0 && slices.ContainsFunc(jobs, func(j batch.Watched) bool { return j.Scope != jobs[0].Scope }) {
+		return nil, errors.New("ssh: a status of jobs on more than one cluster")
+	}
 	t, err := l.b.target(m)
 	if err != nil {
 		return nil, err

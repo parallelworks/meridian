@@ -128,7 +128,8 @@ func TestHostScheduler(t *testing.T) {
 	}
 
 	p := &backend.Placement{Attempt: "a1", ID: "3"}
-	if m = do(hostproto.OpCheck, hostproto.Request{Member: onLogin, Placement: p, Scope: "fixture"}, exitOK); m.Status == nil || m.Status.State != "queued" {
+	// A scheduler's placements are checked with status, never check.
+	if m = do(hostproto.OpCheck, hostproto.Request{Member: onLogin, Placement: p, Scope: "fixture"}, exitError); m.Error == "" || m.Status != nil {
 		t.Errorf("check = %+v", m)
 	}
 	if m = do(hostproto.OpCancel, hostproto.Request{Member: onLogin, Placement: p, Scope: "other"}, exitError); m.Problem == nil || m.Problem.Code != problems.SchedulerPlacementElsewhere.Code() {
@@ -138,8 +139,9 @@ func TestHostScheduler(t *testing.T) {
 		t.Errorf("a job on another cluster was cancelled: %q", got)
 	}
 	do(hostproto.OpCancel, hostproto.Request{Member: onLogin, Placement: p, Scope: "fixture"}, exitOK)
-	if m = do(hostproto.OpCheck, hostproto.Request{Member: onLogin, Placement: p, Scope: "fixture"}, exitOK); m.Status == nil || m.Status.State != "dead" || m.Status.End != backend.EndWithdrawn {
-		t.Errorf("check of a withdrawn job = %+v", m)
+	m = do(hostproto.OpStatus, hostproto.Request{Member: onLogin, Scope: "fixture", Placements: []hostproto.Job{{Attempt: "a1", ID: p.ID}}}, exitOK)
+	if len(m.Statuses) != 1 || m.Statuses[0].Status == nil || m.Statuses[0].Status.State != "dead" || m.Statuses[0].Status.End != backend.EndWithdrawn {
+		t.Errorf("status of a withdrawn job = %+v", m)
 	}
 	do(hostproto.OpForget, hostproto.Request{Member: onLogin, Placement: p, Scope: "fixture"}, exitOK)
 	if _, err := os.Lstat(sub); !errors.Is(err, fs.ErrNotExist) {
@@ -166,7 +168,7 @@ func TestHostSchedulerRefuses(t *testing.T) {
 		op string
 		r  hostproto.Request
 	}{
-		"a check without its cluster":    {hostproto.OpCheck, hostproto.Request{Member: onLogin, Placement: &backend.Placement{Attempt: "a1", ID: "2"}}},
+		"a cancel without its cluster":   {hostproto.OpCancel, hostproto.Request{Member: onLogin, Placement: &backend.Placement{Attempt: "a1", ID: "2"}}},
 		"a status without its cluster":   {hostproto.OpStatus, hostproto.Request{Member: onLogin, Placements: many[:1]}},
 		"a status of too many":           {hostproto.OpStatus, hostproto.Request{Member: onLogin, Scope: "fixture", Placements: many}},
 		"a status of an ssh member":      {hostproto.OpStatus, hostproto.Request{Member: onHost}},

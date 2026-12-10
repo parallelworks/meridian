@@ -645,3 +645,18 @@ func TestPlacedOf(t *testing.T) {
 		}
 	}
 }
+
+// TestStatusesOneScope checks that the Batch asks a login node about jobs
+// of one cluster at a time, as a status names one: a call of jobs on two
+// is refused, before anything is asked.
+func TestStatusesOneScope(t *testing.T) {
+	d := &Driver{Key: make([]byte, MinKeyLen), Pool: &sshconn.Pool{Dialer: &sshconn.Dialer{SSH: "/nonexistent/ssh"}}}
+	b := NewBatch(d, "slurm", make([]byte, batch.MinKeyLen), (&slurm.Scheduler{}).Settings)
+	m := &backend.Member{Name: "m", Backend: "slurm", Settings: jsontext.Value(`{"host":"login"}`)}
+	_, err := (batchLogin{b}).Statuses(ctx(t, 5*time.Second), m, []batch.Watched{
+		{Attempt: "a1", Scope: "c1", ID: "7"}, {Attempt: "a2", Scope: "c2", ID: "8"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "more than one cluster") {
+		t.Errorf("a status of jobs on two clusters gives %v", err)
+	}
+}

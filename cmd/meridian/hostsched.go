@@ -55,6 +55,10 @@ func (h *hostOp) hostScheduler(store string) (*batch.Driver, error) {
 // their own IDs, and the cluster they are on (hostproto's A scheduler's
 // member). None of it starts a worker on the host, whose jobs start theirs
 // on compute nodes, so none needs to know how one would start detached.
+// check it refuses: a scheduler's placements are checked with status,
+// which the coordinator gives the times a job's waits count from, which a
+// session of its own, a process of its own, doesn't keep; a check of one
+// job would start them again each time, and nothing asks for one.
 func (h *hostOp) scheduled(ctx context.Context, op string, req *hostproto.Request) hostproto.Message {
 	switch op {
 	case hostproto.OpProbe:
@@ -76,6 +80,8 @@ func (h *hostOp) scheduled(ctx context.Context, op string, req *hostproto.Reques
 		return hostproto.Message{Found: true, Placement: &placed.Placement, Scope: placed.Scope}
 	case hostproto.OpStatus:
 		return h.schedulerStatus(ctx, req)
+	case hostproto.OpCheck:
+		return hostproto.Message{Error: "host: a scheduler's member's placements are checked with status"}
 	}
 	if req.Placement == nil || req.Scope == "" {
 		return hostproto.Message{Error: "host: a request without its placement, or the cluster it is on"}
@@ -86,19 +92,6 @@ func (h *hostOp) scheduled(ctx context.Context, op string, req *hostproto.Reques
 	}
 	ref := batch.Ref{Attempt: req.Placement.Attempt, Scope: req.Scope, ID: req.Placement.ID}
 	switch op {
-	case hostproto.OpCheck:
-		got, err := d.Statuses(ctx, []batch.Watched{{Ref: ref}})
-		if err != nil {
-			m := failed(err)
-			m.Status = hostproto.StatusOf(backend.Status{State: backend.Unknown})
-			return m
-		}
-		m := hostproto.Message{Status: hostproto.StatusOf(got[0].Status)}
-		if got[0].Err != nil {
-			m = failed(got[0].Err)
-			m.Status = hostproto.StatusOf(got[0].Status)
-		}
-		return m
 	case hostproto.OpCancel:
 		if err := d.CancelJob(ctx, req.Member, ref); err != nil {
 			return failed(err)

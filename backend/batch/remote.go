@@ -36,8 +36,8 @@ type Login interface {
 	// reach now, as the Driver's Scope there does.
 	Scope(ctx context.Context, m *backend.Member) (string, error)
 	// Statuses is the Driver's Statuses there, of jobs that can be any
-	// members' whose login node is m's: one answer for each, in order,
-	// each with the job's ID.
+	// members' whose login node is m's, all of one cluster, as Scope said
+	// it: one answer for each, in order, each with the job's ID.
 	Statuses(ctx context.Context, m *backend.Member, jobs []Watched) ([]Checked, error)
 }
 

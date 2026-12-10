@@ -113,7 +113,9 @@ const (
 // them: Member for each but hello; Demand for probe; Place for place;
 // Attempt for find; Placement for check, cancel and forget, and, for a
 // scheduler's member, Scope; and, for status, Placements, and Scope where
-// there are any.
+// there are any. A scheduler's member's placements are checked with
+// status, never check, which only an ssh member's are; and status is a
+// scheduler's member's alone.
 //
 // Member is the member as the coordinator has it, but the ssh backend's
 // settings, format 1's ssh: keys, which name the host and its logins, and
