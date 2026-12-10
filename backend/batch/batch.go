@@ -3,7 +3,10 @@
 // Meridian runs on (Scheduler). For each attempt it submits a job whose
 // script runs meridian batch, from a directory of its own in the home the
 // cluster's nodes share, and it learns how each job went from the
-// scheduler and from the records meridian batch keeps there.
+// scheduler and from the records meridian batch keeps there. A Remote is
+// the coordinator's backend.Driver of a login node it drives from another
+// machine, through a Driver there (Login), as the ssh backend's meridian
+// host runs one.
 //
 // # Submissions
 //
@@ -21,7 +24,13 @@
 // A placement's ID is <kind>:<scope tag>/<id>: the kind job for a batch
 // job; the tag a keyed hash of the cluster the job is on, whose IDs are
 // the same from each of its login nodes; and the scheduler's job ID. Later
-// kinds, as a worker on the login node itself, route by the kind.
+// kinds, as a worker on the login node itself, route by the kind. The
+// Driver's PlaceJob, FindJob, Statuses, CancelJob and ForgetJob speak of a
+// job by the scheduler's own ID and its cluster's name (Ref), with no key;
+// IDs name them in placements' IDs, with the coordinator's, over the
+// Driver of this machine's login node (Place, Find, Check, Cancel,
+// Forget), and over a Remote of another's, whose Driver runs there, in
+// meridian host, and never holds the key.
 //
 // # Asking the scheduler
 //
@@ -41,9 +50,6 @@ package batch
 import (
 	"cmp"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -344,10 +350,8 @@ type Driver struct {
 	// estimates are the scheduler's estimates of when it would start a job
 	// (estimate).
 	estimates estimates
-	// tags are the clusters' tags (tag), by the cluster's name, which
-	// tagsMu guards.
-	tagsMu  sync.Mutex
-	tags    map[string]string
+	// ids name the driver's placements, by its Key.
+	ids     *IDs
 	submits chan struct{}
 	// swept is when the driver last swept (sweep), which sweepMu guards.
 	sweepMu sync.Mutex
@@ -419,7 +423,8 @@ func (d *Driver) init() {
 		if d.timing.poll == 0 {
 			d.timing = defaultTiming
 		}
-		d.poll = &poller{d: d, live: map[string]*watch{}}
+		d.poll = &poller{t: &d.timing, collect: d.collectJobs, live: map[string]*watchOf[string]{}}
+		d.ids = &IDs{Scheduler: d.Scheduler.Name(), Key: d.Key}
 		d.parts = map[string]*cached[partitionFact]{}
 		d.nodes = map[string]*cached[[]Node]{}
 		d.estimates.m = map[string]*estimateEntry{}
@@ -457,35 +462,13 @@ func parseID(s string) (tag, id string, ok bool) {
 	return tag, id, true
 }
 
-// tag returns the keyed hash that names the cluster info describes in a
-// placement's ID, so that a placement's ID says which cluster it is on
-// without naming it. It is computed once for each cluster's name.
-func (d *Driver) tag(info *Info) (string, error) {
-	d.tagsMu.Lock()
-	defer d.tagsMu.Unlock()
-	if t, ok := d.tags[info.Cluster]; ok {
-		return t, nil
-	}
-	t, err := d.hash("cluster\x00" + d.Scheduler.Name() + "\x00" + info.Cluster)
-	if err != nil {
-		return "", err
-	}
-	if d.tags == nil {
-		d.tags = map[string]string{}
-	}
-	d.tags[info.Cluster] = t
-	return t, nil
-}
+// jobPattern is a scheduler's job ID, as a Ref may give it: what Slurm's
+// and PBS's are, an array's and a server's among them, and nothing a
+// command could read as an option.
+var jobPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
 
 // hash returns the keyed hash of what, which names it without saying it.
-func (d *Driver) hash(what string) (string, error) {
-	if len(d.Key) < MinKeyLen {
-		return "", fmt.Errorf("batch: the driver's key has %d bytes, fewer than %d", len(d.Key), MinKeyLen)
-	}
-	mac := hmac.New(sha256.New, d.Key)
-	mac.Write([]byte(what))
-	return hex.EncodeToString(mac.Sum(nil)[:16]), nil
-}
+func (d *Driver) hash(what string) (string, error) { return keyedHash(d.Key, what) }
 
 // A cached is what the scheduler said of something, kept for a while: its
 // last good value, and a failure to get it for timing.failed, so that a
@@ -602,8 +585,8 @@ func (d *Driver) partition(ctx context.Context, name string) (Partition, bool, e
 }
 
 // settings decodes m's settings, and returns why m can't run a job, as a
-// problem: a host, which only a later release reaches, or isolation other
-// than the host's.
+// problem: a host, another login node than this machine, which a Remote
+// drives, or isolation other than the host's.
 func (d *Driver) settings(m *backend.Member) (*Settings, error) {
 	s, err := d.Scheduler.Settings(m.Name, m.Settings)
 	if err != nil {
@@ -612,9 +595,8 @@ func (d *Driver) settings(m *backend.Member) (*Settings, error) {
 	if s.Host != "" {
 		return nil, problems.BackendNotBuilt.Problem(problems.Params{"member": m.Name, "backend": m.Backend})
 	}
-	// A scheduler's members run jobs on the host, as the user, by default.
-	if m.Isolation != "" && m.Isolation != "host" {
-		return nil, problems.IsolationNotBuilt.Problem(problems.Params{"member": m.Name, "isolation": m.Isolation, "has_isolation": true})
+	if err := hostIsolation(m); err != nil {
+		return nil, err
 	}
 	return s, nil
 }
@@ -839,38 +821,64 @@ func fitOf(err error) (backend.Fit, error) {
 	return backend.Fit{}, err
 }
 
-// Place submits a job that runs meridian batch for req's attempt, in a new
-// submission's directory, which holds the attempt's spec, with where its
-// worker reaches the coordinator and the run's directory RunDir chooses,
-// and its token; and returns once the scheduler has the job.
+// A Ref is a batch job by the scheduler's own ID: the attempt it was
+// submitted for, the cluster it is on, as the scheduler's Info names it,
+// its scope, whose job IDs are the same from each of its login nodes, and
+// its ID there.
+type Ref struct {
+	Attempt, Scope, ID string
+}
+
+// A Placed is a job's placement whose ID is the scheduler's own, with the
+// cluster it is on: what PlaceJob and FindJob give, which IDs name.
+type Placed struct {
+	Placement backend.Placement
+	Scope     string
+}
+
+// Place submits a job that runs meridian batch for req's attempt, as
+// PlaceJob does, and returns its placement, named by the driver's IDs.
 func (d *Driver) Place(ctx context.Context, m *backend.Member, req backend.PlaceRequest) (backend.Placement, error) {
 	d.init()
+	if err := d.ids.Check(); err != nil {
+		return backend.Placement{}, err
+	}
+	pl, err := d.PlaceJob(ctx, m, req)
+	if err != nil {
+		return backend.Placement{}, err
+	}
+	return d.ids.Placement(pl.Scope, pl.Placement)
+}
+
+// PlaceJob submits a job that runs meridian batch for req's attempt, in a
+// new submission's directory, which holds the attempt's spec, with where
+// its worker reaches the coordinator and the run's directory RunDir
+// chooses, and its token; and returns once the scheduler has the job, with
+// the job's own ID, and the cluster it is on.
+func (d *Driver) PlaceJob(ctx context.Context, m *backend.Member, req backend.PlaceRequest) (Placed, error) {
+	d.init()
 	if !validAttempt(req.Attempt) {
-		return backend.Placement{}, fmt.Errorf("batch: an attempt's ID that can't name a job: %q", req.Attempt)
+		return Placed{}, fmt.Errorf("batch: an attempt's ID that can't name a job: %q", req.Attempt)
 	}
 	s, _, err := d.member(ctx, m)
 	if err != nil {
-		return backend.Placement{}, err
+		return Placed{}, err
 	}
 	if p := conflict(m, s, req.Resources); p != nil {
-		return backend.Placement{}, p
+		return Placed{}, p
 	}
 	info, err := d.info(ctx)
 	if err != nil {
-		return backend.Placement{}, err
-	}
-	tag, err := d.tag(info)
-	if err != nil {
-		return backend.Placement{}, err
+		return Placed{}, err
 	}
 	binary, digest, err := d.Binary()
 	if err != nil {
-		return backend.Placement{}, err
+		return Placed{}, err
 	}
 	runDir := req.RunDir
 	if d.RunDir != nil {
 		if runDir, err = d.RunDir(req); err != nil {
-			return backend.Placement{}, err
+			return Placed{}, err
 		}
 	}
 	d.sweep()
@@ -879,12 +887,12 @@ func (d *Driver) Place(ctx context.Context, m *backend.Member, req backend.Place
 	select {
 	case d.submits <- struct{}{}:
 	case <-ctx.Done():
-		return backend.Placement{}, ctx.Err()
+		return Placed{}, ctx.Err()
 	}
 	defer func() { <-d.submits }()
 	sub, n, err := d.newSubmission(req.Attempt)
 	if err != nil {
-		return backend.Placement{}, err
+		return Placed{}, err
 	}
 	co := req.Coordinator
 	spec := &Spec{
@@ -893,10 +901,10 @@ func (d *Driver) Place(ctx context.Context, m *backend.Member, req backend.Place
 		MarginSeconds: margin(m), WalltimeSeconds: walltime(m, s, req.TimeoutSeconds), RunDir: runDir,
 	}
 	if err := writeJSON(sub, SpecFile, spec); err != nil {
-		return backend.Placement{}, err
+		return Placed{}, err
 	}
 	if err := writeFile(sub, TokenFile, []byte(req.BootstrapToken)); err != nil {
-		return backend.Placement{}, err
+		return Placed{}, err
 	}
 	job := &Job{
 		Name: jobName(req.Attempt, n), Dir: sub, Script: Script(binary, sub), Environ: d.environ(),
@@ -906,18 +914,18 @@ func (d *Driver) Place(ctx context.Context, m *backend.Member, req backend.Place
 	if r, ok := errors.AsType[*Rejected](err); ok {
 		// No job will read the token: the submission goes, with it.
 		_ = d.removeSubmission(req.Attempt, n)
-		return backend.Placement{}, problems.SchedulerRejected.Problem(problems.Params{"member": m.Name, "reason": r.Said})
+		return Placed{}, problems.SchedulerRejected.Problem(problems.Params{"member": m.Name, "reason": r.Said})
 	}
 	if err != nil {
 		// The job may be there all the same, as one whose command timed
 		// out after the scheduler took it: Find finds it by its name.
-		return backend.Placement{}, err
+		return Placed{}, err
 	}
 	if err := writeFile(sub, JobFile, []byte(id+"\n")); err != nil {
-		return backend.Placement{}, err
+		return Placed{}, err
 	}
 	d.poll.watch(id, sub)
-	return backend.Placement{Attempt: req.Attempt, ID: placementID(tag, id), WorkerDigest: digest, RunDir: runDir}, nil
+	return Placed{Placement: backend.Placement{Attempt: req.Attempt, ID: id, WorkerDigest: digest, RunDir: runDir}, Scope: info.Cluster}, nil
 }
 
 // jobName is the name of the attempt's nth job.
@@ -944,29 +952,41 @@ func (d *Driver) environ() []string {
 	return Environ(d.Environ, d.Withhold)
 }
 
-// Find returns the attempt's placement: its newest submission whose job
-// is known, by its records, by the queue, or by accounting. Older ones
-// whose jobs are there, as one submitted again after a coordinator
-// stopped between submitting it and recording its ID, are cancelled.
+// Find returns the attempt's placement, as FindJob finds it, named by the
+// driver's IDs.
 func (d *Driver) Find(ctx context.Context, m *backend.Member, attempt string) (backend.Placement, bool, error) {
 	d.init()
+	if err := d.ids.Check(); err != nil {
+		return backend.Placement{}, false, err
+	}
+	pl, found, err := d.FindJob(ctx, m, attempt)
+	if err != nil || !found {
+		return backend.Placement{}, false, err
+	}
+	p, err := d.ids.Placement(pl.Scope, pl.Placement)
+	return p, err == nil, err
+}
+
+// FindJob returns the attempt's placement, with its job's own ID, and the
+// cluster it is on: its newest submission whose job is known, by its
+// records, by the queue, or by accounting. Older ones whose jobs are
+// there, as one submitted again after a coordinator stopped between
+// submitting it and recording its ID, are cancelled.
+func (d *Driver) FindJob(ctx context.Context, m *backend.Member, attempt string) (Placed, bool, error) {
+	d.init()
 	if !validAttempt(attempt) {
-		return backend.Placement{}, false, nil
+		return Placed{}, false, nil
 	}
 	if _, err := d.settings(m); err != nil {
-		return backend.Placement{}, false, err
+		return Placed{}, false, err
 	}
 	info, err := d.info(ctx)
 	if err != nil {
-		return backend.Placement{}, false, err
-	}
-	tag, err := d.tag(info)
-	if err != nil {
-		return backend.Placement{}, false, err
+		return Placed{}, false, err
 	}
 	subs, err := d.submissions(attempt)
 	if err != nil {
-		return backend.Placement{}, false, err
+		return Placed{}, false, err
 	}
 	type found struct {
 		n   int
@@ -990,7 +1010,7 @@ func (d *Driver) Find(ctx context.Context, m *backend.Member, attempt string) (b
 		}
 		byName, err := d.Scheduler.Named(ctx, names, info.Accounting)
 		if err != nil {
-			return backend.Placement{}, false, err
+			return Placed{}, false, err
 		}
 		for name, f := range unnamed {
 			if ids := byName[name]; len(ids) > 0 {
@@ -1000,7 +1020,7 @@ func (d *Driver) Find(ctx context.Context, m *backend.Member, attempt string) (b
 		}
 	}
 	if len(known) == 0 {
-		return backend.Placement{}, false, nil
+		return Placed{}, false, nil
 	}
 	newest := known[0]
 	for _, f := range known[1:] {
@@ -1018,7 +1038,7 @@ func (d *Driver) Find(ctx context.Context, m *backend.Member, attempt string) (b
 	// a job writes as it starts, isn't one meridian batch compares with.
 	if _, err := os.Lstat(filepath.Join(newest.sub, JobFile)); errors.Is(err, fs.ErrNotExist) {
 		if err := writeFile(newest.sub, JobFile, []byte(id+"\n")); err != nil {
-			return backend.Placement{}, false, err
+			return Placed{}, false, err
 		}
 	}
 	for _, f := range known {
@@ -1031,16 +1051,16 @@ func (d *Driver) Find(ctx context.Context, m *backend.Member, attempt string) (b
 				sub = ""
 			}
 			if err := d.withdraw(ctx, sub, other, ""); err != nil {
-				return backend.Placement{}, false, err
+				return Placed{}, false, err
 			}
 		}
 	}
 	spec, err := ReadSpec(newest.sub)
 	if err != nil {
-		return backend.Placement{}, false, err
+		return Placed{}, false, err
 	}
 	d.poll.watch(id, newest.sub)
-	return backend.Placement{Attempt: attempt, ID: placementID(tag, id), WorkerDigest: spec.Digest, RunDir: spec.RunDir}, true, nil
+	return Placed{Placement: backend.Placement{Attempt: attempt, ID: id, WorkerDigest: spec.Digest, RunDir: spec.RunDir}, Scope: info.Cluster}, true, nil
 }
 
 // newestID returns the job ID of ids that the scheduler gave last: the
@@ -1055,49 +1075,148 @@ func newestID(ids []string) string {
 	return newest
 }
 
-// placement returns the job's ID and the directory of the submission of
-// p, a placement on this driver's cluster.
-func (d *Driver) placement(ctx context.Context, p backend.Placement) (id, sub string, err error) {
-	tag, id, ok := parseID(p.ID)
-	if !ok {
-		return "", "", fmt.Errorf("batch: %q isn't the ID of a batch job's placement", p.ID)
+// placement returns the job of p, a placement on this driver's cluster,
+// which the scheduler's commands reach now: on another, it is
+// problems.SchedulerPlacementElsewhere, a cause that won't pass by itself,
+// which the coordinator gives a while, and then loses the attempt with.
+func (d *Driver) placement(ctx context.Context, p backend.Placement) (Ref, error) {
+	if _, _, ok := parseID(p.ID); !ok {
+		return Ref{}, fmt.Errorf("batch: %q isn't the ID of a batch job's placement", p.ID)
 	}
+	scope, err := d.Scope(ctx)
+	if err != nil {
+		return Ref{}, err
+	}
+	id, err := d.ids.Job(p, scope, HostName())
+	if err != nil {
+		return Ref{}, err
+	}
+	return Ref{Attempt: p.Attempt, Scope: scope, ID: id}, nil
+}
+
+// Scope returns the cluster the scheduler's commands reach now, as its
+// Info names it: what a Ref's Scope must be.
+func (d *Driver) Scope(ctx context.Context) (string, error) {
 	info, err := d.info(ctx)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	ours, err := d.tag(info)
-	if err != nil {
-		return "", "", err
+	return info.Cluster, nil
+}
+
+// submission returns the directory of the submission of the job r, on the
+// cluster info describes, or "" where none says so: a job on another is
+// problems.SchedulerPlacementElsewhere, as placement says.
+func (d *Driver) submission(info *Info, r Ref) (string, error) {
+	if !jobPattern.MatchString(r.ID) {
+		return "", fmt.Errorf("batch: %q isn't a job's ID", r.ID)
 	}
-	if tag != ours {
-		// A cause that won't pass by itself, which the coordinator gives
-		// a while, and then loses the attempt with.
-		return "", "", problems.SchedulerPlacementElsewhere.Problem(problems.Params{"host": HostName()})
+	if r.Scope != info.Cluster {
+		return "", problems.SchedulerPlacementElsewhere.Problem(problems.Params{"host": HostName()})
 	}
 	// The poller keeps a job's submission once it is known, so that a
 	// check doesn't look through the attempt's each time.
-	if sub = d.poll.subOf(id); sub == "" {
-		sub, err = d.submissionOf(p.Attempt, id)
+	if sub := d.poll.withOf(r.ID); sub != "" {
+		return sub, nil
 	}
-	return id, sub, err
+	return d.submissionOf(r.Attempt, r.ID)
 }
 
-// Check says what has become of a placement's job: as the scheduler says,
-// with what the records say where it says the job exited; or, for a job it
-// no longer lists, as accounting says, or the records. A job pending for a
-// reason that can't clear, for timing.grace, is withdrawn, and Dead with
-// scheduler_job_cannot_start.
+// job returns the directory of the submission of the job r, on the
+// cluster the scheduler's commands reach now (submission).
+func (d *Driver) job(ctx context.Context, r Ref) (string, error) {
+	info, err := d.info(ctx)
+	if err != nil {
+		return "", err
+	}
+	return d.submission(info, r)
+}
+
+// Check says what has become of a placement's job (check).
 func (d *Driver) Check(ctx context.Context, m *backend.Member, p backend.Placement) (backend.Status, error) {
 	d.init()
 	unknown := backend.Status{State: backend.Unknown}
 	if _, err := d.settings(m); err != nil {
 		return unknown, err
 	}
-	id, sub, err := d.placement(ctx, p)
+	r, err := d.placement(ctx, p)
 	if err != nil {
 		return unknown, err
 	}
+	sub, err := d.job(ctx, r)
+	if err != nil {
+		return unknown, err
+	}
+	return d.check(ctx, r.ID, sub)
+}
+
+// A Watched is a job Statuses is asked about, with when earlier checks of
+// it, by another process's Driver, first found it ended without its
+// records, and pending for a reason that won't clear, each zero where none
+// did: what its grace, and its wait to be withdrawn, count from. Each of
+// meridian host's sessions is a process of its own, so the coordinator
+// keeps them between sessions, and gives them back.
+type Watched struct {
+	Ref
+	Ended, Stuck time.Time
+}
+
+// A Checked is what Statuses says of a job: its Status, or the error that
+// says why it can't, as Check's; and when checks first found it ended
+// without its records, and pending for a reason that won't clear, as
+// Watched says them, for the next.
+type Checked struct {
+	Status       backend.Status
+	Err          error
+	Ended, Stuck time.Time
+}
+
+// Statuses says what has become of each of jobs, in order, as Check does,
+// from one snapshot of them all, which one refresh of the poller makes:
+// the queue asked about them at once, in chunks, the records read of those
+// it no longer lists, and accounting asked about those still unknown. A
+// job on another cluster than the scheduler's commands reach now is
+// problems.SchedulerPlacementElsewhere, its own, as any job's error is;
+// an error that keeps them all from being checked, as Info's, is
+// Statuses'. It takes no member: the jobs can be several members'.
+func (d *Driver) Statuses(ctx context.Context, jobs []Watched) ([]Checked, error) {
+	d.init()
+	info, err := d.info(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Checked, len(jobs))
+	subs := make([]string, len(jobs))
+	// Every job is watched before any is checked, so that the first
+	// check's refresh asks about them all.
+	for i, j := range jobs {
+		sub, err := d.submission(info, j.Ref)
+		if err != nil {
+			out[i] = Checked{Status: backend.Status{State: backend.Unknown}, Err: err}
+			continue
+		}
+		subs[i] = sub
+		d.poll.watch(j.ID, sub)
+		d.poll.found(j.ID, j.Ended, j.Stuck)
+	}
+	for i, j := range jobs {
+		if out[i].Err != nil {
+			continue
+		}
+		st, err := d.check(ctx, j.ID, subs[i])
+		ended, stuck := d.poll.since(j.ID)
+		out[i] = Checked{Status: st, Err: err, Ended: ended, Stuck: stuck}
+	}
+	return out, nil
+}
+
+// check says what has become of the job id, of the submission sub: as the
+// scheduler says, with what the records say where it says the job exited;
+// or, for a job it no longer lists, as accounting says, or the records. A
+// job pending for a reason that can't clear, for timing.stuck, is
+// withdrawn, and Dead with scheduler_job_cannot_start.
+func (d *Driver) check(ctx context.Context, id, sub string) (backend.Status, error) {
+	unknown := backend.Status{State: backend.Unknown}
 	st, listed, err := d.poll.status(ctx, id, sub, time.Time{})
 	if err != nil {
 		return unknown, err
@@ -1210,47 +1329,80 @@ func (d *Driver) withdraw(ctx context.Context, sub, id, cannotStart string) erro
 	return d.Scheduler.Cancel(ctx, id)
 }
 
-// Cancel withdraws a placement: its records say so first, so that its
-// job's end reads as withdrawn; the scheduler cancels it, signalling it
-// first; and its token goes.
+// Cancel withdraws a placement, as CancelJob does.
 func (d *Driver) Cancel(ctx context.Context, m *backend.Member, p backend.Placement) error {
 	d.init()
 	if _, err := d.settings(m); err != nil {
 		return err
 	}
-	id, sub, err := d.placement(ctx, p)
+	r, err := d.placement(ctx, p)
 	if err != nil {
 		return err
 	}
-	return d.withdraw(ctx, sub, id, "")
+	return d.CancelJob(ctx, m, r)
 }
 
-// Forget removes the attempt's submissions, its token among them, once its
-// job has ended: its records say how, as meridian batch's exit record
-// does, or the scheduler lists it as ended, or no longer lists it, in a
-// snapshot made since Forget was asked, since the coordinator asks once
-// the attempt has ended, which an older snapshot can predate. A withdrawal
-// isn't an end: the scheduler signals a cancelled job and kills it only
-// its KillWait later, as it writes its records and output. One whose job
-// may still run, or that the scheduler can't say of, is kept, and an
-// error.
+// CancelJob withdraws the job r: its records say so first, so that its
+// end reads as withdrawn; the scheduler cancels it, signalling it first;
+// and its token goes.
+func (d *Driver) CancelJob(ctx context.Context, m *backend.Member, r Ref) error {
+	d.init()
+	if _, err := d.settings(m); err != nil {
+		return err
+	}
+	sub, err := d.job(ctx, r)
+	if err != nil {
+		return err
+	}
+	return d.withdraw(ctx, sub, r.ID, "")
+}
+
+// Forget removes what the driver keeps of a placement whose job has ended,
+// as ForgetJob does.
 func (d *Driver) Forget(ctx context.Context, m *backend.Member, p backend.Placement) error {
 	d.init()
 	asked := time.Now()
 	if _, err := d.settings(m); err != nil {
 		return err
 	}
-	id, sub, err := d.placement(ctx, p)
+	r, err := d.placement(ctx, p)
 	if err != nil {
 		return err
 	}
-	if r := readRecords(sub); r.exit == nil {
-		st, listed, err := d.poll.status(ctx, id, sub, asked)
+	return d.forget(ctx, r, asked)
+}
+
+// ForgetJob removes the attempt's submissions, its token among them, once
+// the job r has ended: its records say how, as meridian batch's exit record
+// does, or the scheduler lists it as ended, or no longer lists it, in a
+// snapshot made since ForgetJob was asked, since the coordinator asks once
+// the attempt has ended, which an older snapshot can predate. A withdrawal
+// isn't an end: the scheduler signals a cancelled job and kills it only
+// its KillWait later, as it writes its records and output. One whose job
+// may still run, or that the scheduler can't say of, is kept, and an
+// error.
+func (d *Driver) ForgetJob(ctx context.Context, m *backend.Member, r Ref) error {
+	d.init()
+	asked := time.Now()
+	if _, err := d.settings(m); err != nil {
+		return err
+	}
+	return d.forget(ctx, r, asked)
+}
+
+// forget is ForgetJob, of a job whose end was asked about at asked.
+func (d *Driver) forget(ctx context.Context, r Ref, asked time.Time) error {
+	sub, err := d.job(ctx, r)
+	if err != nil {
+		return err
+	}
+	if rec := readRecords(sub); rec.exit == nil {
+		st, listed, err := d.poll.status(ctx, r.ID, sub, asked)
 		if err != nil {
 			return err
 		}
 		if listed && st.State != backend.Dead {
-			return fmt.Errorf("batch: the job of %s hasn't ended", p.Attempt)
+			return fmt.Errorf("batch: the job of %s hasn't ended", r.Attempt)
 		}
 	}
 	if sub != "" {
@@ -1258,6 +1410,6 @@ func (d *Driver) Forget(ctx context.Context, m *backend.Member, p backend.Placem
 			return err
 		}
 	}
-	d.poll.forget(id)
-	return d.removeAttempt(p.Attempt)
+	d.poll.forget(r.ID)
+	return d.removeAttempt(r.Attempt)
 }
