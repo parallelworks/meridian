@@ -267,6 +267,44 @@ func TestRemoteGrace(t *testing.T) {
 	kindtest.Want(t, st.Problem, problems.SchedulerJobCannotStart)
 }
 
+// TestRemoteGraceKept checks that a session that can't check a job, as
+// one that can't read its attempt's directory, as an NFS hiccup has it,
+// leaves what the Remote keeps of when checks first found it gone: the
+// grace counts on from the first, and the job is Dead once it is over.
+func TestRemoteGraceKept(t *testing.T) {
+	t.Parallel()
+	if os.Getuid() == 0 {
+		t.Skip("root reads a directory whatever its mode")
+	}
+	f := newFake()
+	l, r := newSessionLogin(t, f)
+	p := remotePlace(t, r, "a1")
+	delete(f.queue, "101")
+	if st, err := r.Check(t.Context(), remoteMember, p); st.State != backend.Unknown || err == nil {
+		t.Fatalf("a job gone without records: %+v, %v", st, err)
+	}
+	attempt := filepath.Join(l.dir, "a1")
+	if err := os.Chmod(attempt, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(attempt, 0o700) })
+	l.clock.advance(time.Minute)
+	remoteFresh(t, r)
+	if st, err := r.Check(t.Context(), remoteMember, p); st.State != backend.Unknown || err == nil || !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("a job whose attempt can't be read: %+v, %v", st, err)
+	}
+	if err := os.Chmod(attempt, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	l.clock.advance(defaultTiming.grace - time.Minute)
+	remoteFresh(t, r)
+	st, err := r.Check(t.Context(), remoteMember, p)
+	if err != nil || st.State != backend.Dead {
+		t.Fatalf("its grace over, counted from the first check: %+v, %v", st, err)
+	}
+	kindtest.Want(t, st.Problem, problems.SchedulerWorkerNotStarted)
+}
+
 // TestRemoteElsewhere checks a login node whose scheduler now reaches
 // another cluster than a job's: Check gives Unknown, with
 // scheduler_placement_elsewhere, which names the member's login node, and
@@ -328,7 +366,7 @@ func TestStatuses(t *testing.T) {
 	calls := f.calls()
 	got, err := session(clock.now).Statuses(t.Context(), []Watched{
 		{Attempt: "a1", Scope: "test", ID: "101"},
-		{Attempt: "a1", Scope: "other", ID: "101"},
+		{Attempt: "a1", Scope: "other", ID: "101", Ended: clock.now().Add(-time.Minute), Stuck: clock.now().Add(-time.Second)},
 		{Attempt: "a2", Scope: "test", ID: "--all"},
 		{Attempt: "a2", Scope: "test", ID: "102"},
 	})
@@ -339,6 +377,10 @@ func TestStatuses(t *testing.T) {
 		t.Errorf("a running job: %+v", got[0])
 	}
 	kindtest.Want(t, got[1].Err, problems.SchedulerPlacementElsewhere)
+	// What couldn't be checked keeps the times it was given.
+	if !got[1].Ended.Equal(clock.now().Add(-time.Minute)) || !got[1].Stuck.Equal(clock.now().Add(-time.Second)) {
+		t.Errorf("a job on another cluster gave back %v and %v", got[1].Ended, got[1].Stuck)
+	}
 	if got[2].Err == nil || problems.IsProblem(got[2].Err) || got[2].Status.State != backend.Unknown {
 		t.Errorf("an ID no scheduler gives: %+v", got[2])
 	}

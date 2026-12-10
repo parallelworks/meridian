@@ -1165,7 +1165,9 @@ type Watched struct {
 // A Checked is what Statuses says of a job: its Status, or the error that
 // says why it can't, as Check's; and when checks first found it ended
 // without its records, and pending for a reason that won't clear, as
-// Watched says them, for the next.
+// Watched says them, for the next: as it was given them where it couldn't
+// check the job, so that a check that fails, as of a job whose submission
+// a network filesystem didn't list, restarts neither wait.
 type Checked struct {
 	Status       backend.Status
 	Err          error
@@ -1193,7 +1195,7 @@ func (d *Driver) Statuses(ctx context.Context, jobs []Watched) ([]Checked, error
 	for i, j := range jobs {
 		sub, err := d.submission(info, j.Ref)
 		if err != nil {
-			out[i] = Checked{Status: backend.Status{State: backend.Unknown}, Err: err}
+			out[i] = Checked{Status: backend.Status{State: backend.Unknown}, Err: err, Ended: j.Ended, Stuck: j.Stuck}
 			continue
 		}
 		subs[i] = sub
