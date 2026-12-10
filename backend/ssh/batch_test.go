@@ -475,17 +475,35 @@ func TestBatchAnotherCluster(t *testing.T) {
 			br.server.Drop()
 			<-conn.Done()
 		}
+		// Of the login node the member names, whether meridian host found
+		// it so, or the Batch did.
+		elsewhere := func(what string, err error) {
+			t.Helper()
+			if got := kindtest.Want(t, err, problems.SchedulerPlacementElsewhere); got.Params["host"] != "login" {
+				t.Errorf("%s (connected again: %v) is elsewhere of %v", what, again, got.Params["host"])
+			}
+		}
 		b := br.batch()
 		var st backend.Status
 		err := askAgain(t, func() (err error) {
 			st, err = b.Check(ctx(t, time.Minute), br.m, p)
 			return err
 		})
-		if kindtest.Want(t, err, problems.SchedulerPlacementElsewhere); st.State != backend.Unknown {
+		if elsewhere("Check", err); st.State != backend.Unknown {
 			t.Errorf("on another cluster (connected again: %v), Check gives %+v", again, st)
 		}
-		kindtest.Want(t, b.Cancel(ctx(t, time.Minute), br.m, p), problems.SchedulerPlacementElsewhere)
-		kindtest.Want(t, b.Forget(ctx(t, time.Minute), br.m, p), problems.SchedulerPlacementElsewhere)
+		if !again {
+			// The Batch takes the login node to reach the job's cluster
+			// still, as within a snapshot of its changing: meridian host
+			// refuses the cancel itself.
+			br.d.mu.Lock()
+			for _, h := range br.d.hosts {
+				h.scope, h.scopeAt = "fixture", time.Now()
+			}
+			br.d.mu.Unlock()
+		}
+		elsewhere("Cancel", b.Cancel(ctx(t, time.Minute), br.m, p))
+		elsewhere("Forget", b.Forget(ctx(t, time.Minute), br.m, p))
 	}
 	if got := br.cluster.Calls(t, "scancel"); len(got) != 0 {
 		t.Errorf("a job on another cluster was cancelled: %q", got)

@@ -271,6 +271,9 @@ func (l batchLogin) Statuses(ctx context.Context, m *backend.Member, jobs []batc
 		if err != nil {
 			return nil, err
 		}
+		for i := range got {
+			got[i].Err = elsewhere(got[i].Err, t)
+		}
 		l.b.ssh.setScope(h, msg.Scope)
 		out = append(out, got...)
 	}
@@ -331,8 +334,19 @@ func (l batchLogin) end(ctx context.Context, m *backend.Member, r batch.Ref, op 
 		req.Placement = &backend.Placement{Attempt: r.Attempt, ID: r.ID}
 		req.Scope = r.Scope
 	}))
-	if p := asProblem(err); p != nil && p.Code == problems.SchedulerPlacementElsewhere.Code() && h != nil {
+	if p := asProblem(err); p != nil && p.Code == problems.SchedulerPlacementElsewhere.Code() {
 		l.b.ssh.setScope(h, "")
+	}
+	return elsewhere(err, t)
+}
+
+// elsewhere returns err, but for meridian host's
+// problems.SchedulerPlacementElsewhere, which names the login node by its
+// own name, the same of the host the member names, t's, as the Remote's
+// own is: a member's host is how the user knows its login node.
+func elsewhere(err error, t sshconn.Target) error {
+	if p := asProblem(err); p != nil && p.Code == problems.SchedulerPlacementElsewhere.Code() {
+		return problems.SchedulerPlacementElsewhere.Problem(problems.Params{"host": t.Host})
 	}
 	return err
 }
