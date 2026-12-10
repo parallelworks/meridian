@@ -566,8 +566,11 @@ func TestMemberCrosses(t *testing.T) {
 	crosses := []string{"Name", "Backend", "Isolation", "Resources", "MaxWalltimeSeconds", "MarginSeconds", "DefaultTimeoutSeconds"}
 	var m backend.Member
 	v := reflect.ValueOf(&m).Elem()
-	var fill func(reflect.Value)
-	fill = func(f reflect.Value) {
+	// fill sets f, the field name of a backend.Member, to a value that
+	// isn't its zero: one of a kind or a type it doesn't know fails the
+	// test, naming the field, rather than panic.
+	var fill func(name string, f reflect.Value)
+	fill = func(name string, f reflect.Value) {
 		switch f.Kind() {
 		case reflect.String:
 			f.SetString("x")
@@ -576,16 +579,21 @@ func TestMemberCrosses(t *testing.T) {
 		case reflect.Bool:
 			f.SetBool(true)
 		case reflect.Struct:
-			for _, field := range f.Fields() {
-				fill(field)
+			for sf, field := range f.Fields() {
+				fill(name+"."+sf.Name, field)
 			}
 		case reflect.Slice:
+			if f.Type().Elem().Kind() != reflect.Uint8 {
+				t.Fatalf("backend.Member.%s is a %s, which the test doesn't set", name, f.Type())
+			}
 			f.Set(reflect.ValueOf(jsontext.Value(`{"host":"login","partition":"debug"}`)).Convert(f.Type()))
 		default:
-			t.Fatalf("a field of a kind the test doesn't set: %s", f.Kind())
+			t.Fatalf("backend.Member.%s is a %s, which the test doesn't set", name, f.Type())
 		}
 	}
-	fill(v)
+	for sf, field := range v.Fields() {
+		fill(sf.Name, field)
+	}
 	sm, err := schedulerMember(&m)
 	if err != nil {
 		t.Fatal(err)
