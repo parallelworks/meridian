@@ -463,9 +463,12 @@ func parseID(s string) (tag, id string, ok bool) {
 	return tag, id, true
 }
 
-// jobPattern is a scheduler's job ID, as a Ref may give it: what Slurm's
-// and PBS's are, an array's and a server's among them, and nothing a
-// command could read as an option.
+// jobPattern is a scheduler's job ID, as a Ref may give it: letters,
+// digits, ., _, + and -, not first, so nothing a command could read as an
+// option. Slurm's are digits, an array task's with _ and a heterogeneous
+// job's component's with +; a PBS job's ID with its server's name after a
+// dot fits too, but not a PBS array's, whose [ and ] it leaves out:
+// Meridian submits no arrays, and has no PBS driver yet.
 var jobPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
 
 // ValidJob reports whether id can be a scheduler's job's ID (jobPattern).
