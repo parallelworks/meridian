@@ -476,3 +476,23 @@ func TestStatuses(t *testing.T) {
 	}
 	kindtest.Want(t, again[0].Status.Problem, problems.SchedulerWorkerNotStarted)
 }
+
+// TestPlaceNoCluster checks that a scheduler that names no cluster gets no
+// job: one that no placement could name, whose token it would hold, and
+// that Find could never find. Nothing is submitted, and no submission is
+// left.
+func TestPlaceNoCluster(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	f.info.Cluster = ""
+	d, _ := newDriver(t, f)
+	if p, err := d.Place(t.Context(), testMember, backend.PlaceRequest{Attempt: "a1", BootstrapToken: "t", RunDir: "/runs/1"}); err == nil {
+		t.Errorf("a cluster of no name placed %+v", p)
+	}
+	if len(f.submitted) != 0 {
+		t.Errorf("submitted %+v", f.submitted)
+	}
+	if _, err := os.Lstat(filepath.Join(d.Dir, "a1")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the attempt's submissions: %v", err)
+	}
+}

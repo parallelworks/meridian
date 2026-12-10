@@ -875,6 +875,14 @@ func (d *Driver) PlaceJob(ctx context.Context, m *backend.Member, req backend.Pl
 	if err != nil {
 		return Placed{}, err
 	}
+	// A job on a cluster of no name is one no placement can name (IDs.Of),
+	// whose token a running job would hold, that Find never finds: none is
+	// submitted. Slurm requires a cluster's name, so this is a config no
+	// release Meridian supports has, and an error rather than a problem
+	// of its own.
+	if info.Cluster == "" {
+		return Placed{}, errors.New("batch: the scheduler names no cluster, which a job's placement is named by")
+	}
 	binary, digest, err := d.Binary()
 	if err != nil {
 		return Placed{}, err
