@@ -185,7 +185,7 @@ func (h *hostOp) schedulerStatus(ctx context.Context, req *hostproto.Request) ho
 	}
 	m := hostproto.Message{Scope: scope, Statuses: make([]hostproto.JobStatus, len(got))}
 	for i, c := range got {
-		s := hostproto.JobStatus{Status: hostproto.StatusOf(c.Status), Ended: c.Ended, Stuck: c.Stuck}
+		s := hostproto.JobStatus{ID: c.ID, Status: hostproto.StatusOf(c.Status), Ended: c.Ended, Stuck: c.Stuck}
 		if c.Err != nil {
 			f := failed(c.Err)
 			s.Problem, s.Error = f.Problem, f.Error

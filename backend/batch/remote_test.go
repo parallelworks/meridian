@@ -305,6 +305,44 @@ func TestRemoteGraceKept(t *testing.T) {
 	kindtest.Want(t, st.Problem, problems.SchedulerWorkerNotStarted)
 }
 
+// A mangledLogin is a Login whose Statuses' answers mangle changes.
+type mangledLogin struct {
+	Login
+	mangle func([]Checked) []Checked
+}
+
+func (l mangledLogin) Statuses(ctx context.Context, m *backend.Member, jobs []Watched) ([]Checked, error) {
+	got, err := l.Login.Statuses(ctx, m, jobs)
+	return l.mangle(got), err
+}
+
+// TestRemoteAnswers checks that a login node's answers are taken only as
+// the answers of the jobs asked about, each in its place: answers out of
+// order, or fewer than the jobs, are none, an error that isn't a problem,
+// to be asked again, and Check says Unknown.
+func TestRemoteAnswers(t *testing.T) {
+	t.Parallel()
+	for name, mangle := range map[string]func([]Checked) []Checked{
+		"swapped": func(c []Checked) []Checked { c[0], c[1] = c[1], c[0]; return c },
+		"short":   func(c []Checked) []Checked { return c[:1] },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFake()
+			_, r := newSessionLogin(t, f)
+			p1, p2 := remotePlace(t, r, "a1"), remotePlace(t, r, "a2")
+			f.set("101", JobStatus{State: backend.Running})
+			r.Login = mangledLogin{Login: r.Login, mangle: mangle}
+			for _, p := range []backend.Placement{p1, p2} {
+				st, err := r.Check(t.Context(), remoteMember, p)
+				if st.State != backend.Unknown || err == nil || problems.IsProblem(err) {
+					t.Errorf("%s: %+v, %v", p.Attempt, st, err)
+				}
+			}
+		})
+	}
+}
+
 // TestRemoteElsewhere checks a login node whose scheduler now reaches
 // another cluster than a job's: Check gives Unknown, with
 // scheduler_placement_elsewhere, which names the member's login node, and

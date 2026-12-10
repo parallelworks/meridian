@@ -1169,6 +1169,9 @@ type Watched struct {
 // check the job, so that a check that fails, as of a job whose submission
 // a network filesystem didn't list, restarts neither wait.
 type Checked struct {
+	// ID is the job's, as it was asked about, by which an answer is
+	// matched to the job it is of.
+	ID           string
 	Status       backend.Status
 	Err          error
 	Ended, Stuck time.Time
@@ -1195,7 +1198,7 @@ func (d *Driver) Statuses(ctx context.Context, jobs []Watched) ([]Checked, error
 	for i, j := range jobs {
 		sub, err := d.submission(info, j.Ref)
 		if err != nil {
-			out[i] = Checked{Status: backend.Status{State: backend.Unknown}, Err: err, Ended: j.Ended, Stuck: j.Stuck}
+			out[i] = Checked{ID: j.ID, Status: backend.Status{State: backend.Unknown}, Err: err, Ended: j.Ended, Stuck: j.Stuck}
 			continue
 		}
 		subs[i] = sub
@@ -1208,7 +1211,7 @@ func (d *Driver) Statuses(ctx context.Context, jobs []Watched) ([]Checked, error
 		}
 		st, err := d.check(ctx, j.ID, subs[i])
 		ended, stuck := d.poll.since(j.ID)
-		out[i] = Checked{Status: st, Err: err, Ended: ended, Stuck: stuck}
+		out[i] = Checked{ID: j.ID, Status: st, Err: err, Ended: ended, Stuck: stuck}
 	}
 	return out, nil
 }

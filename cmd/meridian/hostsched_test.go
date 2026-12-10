@@ -102,6 +102,11 @@ func TestHostScheduler(t *testing.T) {
 	if m.Scope != "fixture" || len(m.Statuses) != 3 {
 		t.Fatalf("status = %+v", m)
 	}
+	for i, id := range []string{"3", "--all", "99"} {
+		if m.Statuses[i].ID != id {
+			t.Errorf("status %d is of %q, not of the job asked about, %q", i, m.Statuses[i].ID, id)
+		}
+	}
 	if s := m.Statuses[0]; s.Status == nil || s.Status.State != "queued" || s.Problem != nil || s.Error != "" {
 		t.Errorf("a queued job's status is %+v", s)
 	}

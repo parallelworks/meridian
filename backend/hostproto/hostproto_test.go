@@ -28,8 +28,8 @@ func TestWire(t *testing.T) {
 			`{"member":{"name":"m","backend":"slurm"},"scope":"c1","placements":[{"attempt":"a1","id":"7"},{"attempt":"a2","id":"8","ended":"2027-01-15T08:00:00Z"}]}`,
 		},
 		{
-			Message{Protocol: Version, Scope: "c1", Statuses: []JobStatus{{Status: StatusOf(backend.Status{State: backend.Queued})}, {Error: "busy"}}},
-			`{"protocol":2,"scope":"c1","statuses":[{"status":{"state":"queued"}},{"error":"busy"}]}`,
+			Message{Protocol: Version, Scope: "c1", Statuses: []JobStatus{{ID: "7", Status: StatusOf(backend.Status{State: backend.Queued})}, {ID: "8", Error: "busy"}}},
+			`{"protocol":2,"scope":"c1","statuses":[{"id":"7","status":{"state":"queued"}},{"id":"8","error":"busy"}]}`,
 		},
 	} {
 		data, err := jsonv2.Marshal(tc.v, jsonv2.Deterministic(true))

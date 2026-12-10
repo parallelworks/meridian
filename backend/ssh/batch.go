@@ -250,25 +250,42 @@ func (l batchLogin) Statuses(ctx context.Context, m *backend.Member, jobs []batc
 		if err != nil {
 			return nil, err
 		}
-		if len(msg.Statuses) != len(chunk) {
-			return nil, fmt.Errorf("ssh: meridian host's status said %d statuses of %d placements", len(msg.Statuses), len(chunk))
+		got, err := checkedOf(chunk, msg)
+		if err != nil {
+			return nil, err
 		}
 		l.b.ssh.setScope(h, msg.Scope)
-		for _, s := range msg.Statuses {
-			c := batch.Checked{Status: backend.Status{State: backend.Unknown}, Ended: s.Ended, Stuck: s.Stuck}
-			if s.Status != nil {
-				c.Status = s.Status.Status()
-			}
-			switch {
-			case s.Problem != nil:
-				c.Err = s.Problem
-			case s.Error != "":
-				c.Err = fmt.Errorf("ssh: meridian host status: %s", problems.EscapeControl(s.Error))
-			case s.Status == nil:
-				c.Err = errors.New("ssh: meridian host's status gave no status of a placement")
-			}
-			out = append(out, c)
+		out = append(out, got...)
+	}
+	return out, nil
+}
+
+// checkedOf returns what msg, meridian host's status, says of each of
+// jobs, which it was asked about: one answer for each, in order, each of
+// the job asked about in its place, or else none, an error, since which
+// job an answer is of nothing says.
+func checkedOf(jobs []batch.Watched, msg *hostproto.Message) ([]batch.Checked, error) {
+	if len(msg.Statuses) != len(jobs) {
+		return nil, fmt.Errorf("ssh: meridian host's status said %d statuses of %d placements", len(msg.Statuses), len(jobs))
+	}
+	out := make([]batch.Checked, len(jobs))
+	for i, s := range msg.Statuses {
+		if s.ID != jobs[i].ID {
+			return nil, fmt.Errorf("ssh: meridian host's status said %q in the place of job %s", s.ID, jobs[i].ID)
 		}
+		c := batch.Checked{ID: s.ID, Status: backend.Status{State: backend.Unknown}, Ended: s.Ended, Stuck: s.Stuck}
+		if s.Status != nil {
+			c.Status = s.Status.Status()
+		}
+		switch {
+		case s.Problem != nil:
+			c.Err = s.Problem
+		case s.Error != "":
+			c.Err = fmt.Errorf("ssh: meridian host status: %s", problems.EscapeControl(s.Error))
+		case s.Status == nil:
+			c.Err = errors.New("ssh: meridian host's status gave no status of a placement")
+		}
+		out[i] = c
 	}
 	return out, nil
 }

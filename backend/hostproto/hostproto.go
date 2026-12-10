@@ -214,12 +214,14 @@ type Message struct {
 	Statuses []JobStatus `json:"statuses,omitzero"`
 }
 
-// A JobStatus is what status found of a placement: its Status, or, where
-// it couldn't say, the Problem or the Error that says why, as a check's
-// Message would, which is that placement's own, and leaves the others'
-// be; and, as a Job says them, when checks first found it gone without
-// its records, and pending for a reason that won't clear, for the next.
+// A JobStatus is what status found of a placement, whose job's ID it
+// says, as it was asked about: its Status, or, where it couldn't say, the
+// Problem or the Error that says why, as a check's Message would, which
+// is that placement's own, and leaves the others' be; and, as a Job says
+// them, when checks first found it gone without its records, and pending
+// for a reason that won't clear, for the next.
 type JobStatus struct {
+	ID      string           `json:"id"`
 	Status  *Status          `json:"status,omitzero"`
 	Problem *problem.Problem `json:"problem,omitzero"`
 	Error   string           `json:"error,omitempty"`

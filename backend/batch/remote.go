@@ -36,7 +36,8 @@ type Login interface {
 	// reach now, as the Driver's Scope there does.
 	Scope(ctx context.Context, m *backend.Member) (string, error)
 	// Statuses is the Driver's Statuses there, of jobs that can be any
-	// members' whose login node is m's: one answer for each, in order.
+	// members' whose login node is m's: one answer for each, in order,
+	// each with the job's ID.
 	Statuses(ctx context.Context, m *backend.Member, jobs []Watched) ([]Checked, error)
 }
 
@@ -186,6 +187,13 @@ func (r *Remote) collect(n *loginNode) func(context.Context, map[string]string) 
 			return nil, err
 		case len(got) != len(ask):
 			return nil, fmt.Errorf("batch: asked about %d jobs, the login node said %d", len(ask), len(got))
+		}
+		// An answer that isn't of the job asked about, in its place, is no
+		// answer: of which job, nothing says.
+		for i := range got {
+			if got[i].ID != ask[i].ID {
+				return nil, fmt.Errorf("batch: asked about job %s, the login node said %q in its place", ask[i].ID, got[i].ID)
+			}
 		}
 		for i, pid := range ids {
 			out[pid] = got[i]

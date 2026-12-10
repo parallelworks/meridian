@@ -594,3 +594,31 @@ func TestMemberCrosses(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckedOf checks what the Batch makes of meridian host's status:
+// each answer of the job asked about, in its place, with its status, its
+// problem or its error, and its times; and none, an error, of a reply
+// whose answers are out of order, or fewer than the jobs.
+func TestCheckedOf(t *testing.T) {
+	jobs := []batch.Watched{{Attempt: "a1", Scope: "c", ID: "7"}, {Attempt: "a2", Scope: "c", ID: "8"}}
+	ended := time.Unix(1_800_000_000, 0)
+	vanished := problems.SchedulerJobVanished.Problem(problems.Params{"id": "8"})
+	msg := &hostproto.Message{Statuses: []hostproto.JobStatus{
+		{ID: "7", Status: hostproto.StatusOf(backend.Status{State: backend.Running})},
+		{ID: "8", Status: hostproto.StatusOf(backend.Status{State: backend.Unknown}), Problem: vanished, Ended: ended},
+	}}
+	got, err := checkedOf(jobs, msg)
+	if err != nil || len(got) != 2 || got[0].ID != "7" || got[0].Status.State != backend.Running || got[0].Err != nil ||
+		got[1].ID != "8" || !got[1].Ended.Equal(ended) {
+		t.Fatalf("checkedOf gives %+v, %v", got, err)
+	}
+	kindtest.Want(t, got[1].Err, problems.SchedulerJobVanished)
+	swapped := &hostproto.Message{Statuses: []hostproto.JobStatus{msg.Statuses[1], msg.Statuses[0]}}
+	if got, err := checkedOf(jobs, swapped); err == nil || problems.IsProblem(err) {
+		t.Errorf("answers out of order give %+v, %v", got, err)
+	}
+	short := &hostproto.Message{Statuses: msg.Statuses[:1]}
+	if got, err := checkedOf(jobs, short); err == nil || problems.IsProblem(err) {
+		t.Errorf("fewer answers than jobs give %+v, %v", got, err)
+	}
+}
