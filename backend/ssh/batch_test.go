@@ -23,6 +23,7 @@ import (
 	"github.com/parallelworks/meridian/backend/batch"
 	"github.com/parallelworks/meridian/backend/hostproto"
 	"github.com/parallelworks/meridian/backend/slurm"
+	"github.com/parallelworks/meridian/backend/ssh/internal/sshconn"
 	"github.com/parallelworks/meridian/internal/kindtest"
 	"github.com/parallelworks/meridian/internal/schedtest"
 	"github.com/parallelworks/meridian/internal/sshtest"
@@ -444,7 +445,13 @@ func TestBatchAnotherCluster(t *testing.T) {
 	other("other")
 	for _, again := range []bool{false, true} {
 		if again {
+			// Once the connection has closed, as the pool knows.
+			conn, err := br.d.Pool.Get(ctx(t, time.Minute), sshconn.Target{Host: "login"})
+			if err != nil {
+				t.Fatal(err)
+			}
 			br.server.Drop()
+			<-conn.Done()
 		}
 		b := br.batch()
 		var st backend.Status
@@ -461,8 +468,14 @@ func TestBatchAnotherCluster(t *testing.T) {
 	if got := br.cluster.Calls(t, "scancel"); len(got) != 0 {
 		t.Errorf("a job on another cluster was cancelled: %q", got)
 	}
+	// Back on the job's cluster, over the same connection: learned again
+	// once what the login node said is older than a snapshot.
 	other("fixture")
-	br.server.Drop()
+	br.d.mu.Lock()
+	for _, h := range br.d.hosts {
+		h.scopeAt = h.scopeAt.Add(-scopeKeep)
+	}
+	br.d.mu.Unlock()
 	br.checkJob(br.batch(), p, backend.Queued)
 }
 

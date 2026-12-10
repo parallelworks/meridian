@@ -201,10 +201,11 @@ func (l batchLogin) FindJob(ctx context.Context, m *backend.Member, attempt stri
 }
 
 // Scope says which cluster the scheduler on m's login node reaches, as
-// meridian host said it last over the connection that reaches it now:
-// once for each connection, whose host can be another than the last's, by
-// a status that asks about no job, and again after a call that found it
-// changed.
+// meridian host said it over the connection that reaches it now within
+// scopeKeep, as each status says it; or else as a status that asks about
+// no job says it: once for each connection, whose host can be another
+// than the last's, and again once what it said is older, or a call found
+// it changed.
 func (l batchLogin) Scope(ctx context.Context, m *backend.Member) (string, error) {
 	t, err := l.b.target(m)
 	if err != nil {
@@ -301,11 +302,22 @@ func (l batchLogin) end(ctx context.Context, m *backend.Member, r batch.Ref, op 
 	return err
 }
 
+// scopeKeep is how long what meridian host said of the cluster its
+// scheduler reaches is taken for it: as long as a snapshot of the login
+// node's jobs is, each of whose refreshes says it again, so that a cluster
+// that changed on a connection, as where the user's SLURM_CONF did, is
+// learned again by the next, though the jobs it takes to be on another
+// cluster ask the login node nothing.
+const scopeKeep = 15 * time.Second
+
 // scopeOf returns the cluster the scheduler on the host h reaches, as its
-// meridian host last said it, or "" where it hasn't.
+// meridian host said it within scopeKeep, or "" where it hasn't.
 func (d *Driver) scopeOf(h *host) string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if time.Since(h.scopeAt) >= scopeKeep {
+		return ""
+	}
 	return h.scope
 }
 
@@ -317,7 +329,7 @@ func (d *Driver) setScope(h *host, scope string) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	h.scope = scope
+	h.scope, h.scopeAt = scope, time.Now()
 }
 
 // fitKeep is how long a Batch keeps what meridian host's probe said of a
