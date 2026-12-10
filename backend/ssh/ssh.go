@@ -355,12 +355,12 @@ func (d *Driver) runOn(ctx context.Context, conn *sshconn.Conn, t sshconn.Target
 
 // Probe says whether m's host can run a job that asks for demand, as the
 // host's local backend says, through meridian host, once the driver has
-// reached the host, with one try at most (reach), put the
-// binary for its system there, and asked it what it is, and how it would
-// start a worker (hostproto.OpHello). A problem on the way, as a host key
-// known_hosts doesn't have, a system the worker doesn't run on, or a host
-// that would end a worker with the session that started it
-// (problems.SSHWorkerWouldBeKilled), is the Fit's.
+// reached the host, with one try at most (reach), put the binary for its
+// system there, and asked it what it is (hostproto.OpHello); meridian
+// host's probe decides how it would start a worker detached. A problem on
+// the way, as a host key known_hosts doesn't have, a system the worker
+// doesn't run on, or a host that would end a worker with the session that
+// started it (problems.SSHWorkerWouldBeKilled), is the Fit's.
 func (d *Driver) Probe(ctx context.Context, m *backend.Member, demand backend.Demand) (backend.Fit, error) {
 	t, err := targetOf(m)
 	if err != nil {

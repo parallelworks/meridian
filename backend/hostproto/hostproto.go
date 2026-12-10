@@ -39,8 +39,10 @@
 // hello, the helper's Meridian version, so a helper and its coordinator
 // speak the same version; before it sends anything secret, it checks
 // Ready's Protocol, so that a helper of another version, as one a host
-// kept from an older release, is never driven. A later version can add
-// members and operations; it changes what none of them means.
+// kept from an older release, is never driven. So a version may add
+// members and operations, and change what one means, as version 2 lets
+// hello's Detach be "": a coordinator and a helper of different versions
+// never speak.
 //
 // Version 2 adds, for a scheduler's member: status, which checks many
 // placements in one session; Request's Scope and Placements, and

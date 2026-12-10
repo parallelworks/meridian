@@ -96,9 +96,14 @@ func (r *Remote) init() {
 	})
 }
 
-// EndWait is how long a check can take to see how a job ended: a Driver's
-// on the login node, which counts from a check that finds it gone, and the
-// age of two of the Remote's snapshots, one of which can be in flight.
+// EndWait is how long a check can take to see how a job ended: a job's
+// grace, which counts from the first session that finds it gone without
+// its records; before that session, up to a snapshot's age, and the time
+// of the session in flight, which asks the scheduler once, as one
+// snapshot's age is taken to hold; and as much again after the grace, for
+// the snapshot that sees the job's end. The Driver on the login node adds
+// no snapshot of its own: each session is a process of its own, which
+// asks the scheduler afresh.
 func (r *Remote) EndWait() time.Duration {
 	r.init()
 	return r.timing.grace + 2*r.timing.poll + 2*r.timing.poll
