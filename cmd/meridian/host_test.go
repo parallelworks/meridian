@@ -197,6 +197,10 @@ func TestHostHello(t *testing.T) {
 		Cache:   filepath.Join(env[local.EnvCacheDir], "bin"),
 		Sockets: h.Paths.Sockets,
 		Runs:    filepath.Join(env[local.EnvStateDir], "runs"),
+		// In the home the cluster's nodes share, whatever
+		// MERIDIAN_STATE_DIR says, as the slurm backend's on the
+		// coordinator's own login node.
+		Batch: filepath.Join(env["HOME"], ".local", "state", "meridian", "batch"),
 	}
 	if h.Paths != want || h.Home != env["HOME"] || h.MachineID != testMachineID || h.Detach != hostproto.DetachSession || h.OS == "" || h.Arch == "" || h.Host == "" {
 		t.Errorf("meridian host hello said %+v", h)
@@ -640,19 +644,19 @@ func TestHostRunsDir(t *testing.T) {
 }
 
 // TestHostKilled checks that a host where a worker wouldn't outlive the
-// session that placed it is refused: hello and place say why, and probe
-// says the member can't run the job.
+// session that placed it is refused a worker: hello says why, without
+// failing, as it is the host's, of whichever members; place says why, and
+// probe says the member can't run the job.
 func TestHostKilled(t *testing.T) {
 	parallel(t)
 	env, sys := runEnv(t), testHost(t)
 	sys.loginctl = loginctlSays(nil, map[string]string{"KillUserProcesses": "KillUserProcesses=yes\n", "Linger": "Linger=no\n"})
-	for op, r := range map[string]hostproto.Request{
-		hostproto.OpHello: {},
-		hostproto.OpPlace: {Member: onHost, Place: &hostproto.Place{Attempt: "a1", BootstrapToken: "t", Run: "1", Store: "s"}},
-	} {
-		if m, code := hostDo(t, env, sys, op, r); code != exitError || m.Problem == nil || m.Problem.Code != problems.SSHWorkerWouldBeKilled.Code() {
-			t.Errorf("meridian host %s = %+v, %d", op, m, code)
-		}
+	if h := hostHello(t, env, sys); h.Detach != "" || h.DetachProblem == nil || h.DetachProblem.Code != problems.SSHWorkerWouldBeKilled.Code() {
+		t.Errorf("meridian host hello said %+v", h)
+	}
+	r := hostproto.Request{Member: onHost, Place: &hostproto.Place{Attempt: "a1", BootstrapToken: "t", Run: "1", Store: "s"}}
+	if m, code := hostDo(t, env, sys, hostproto.OpPlace, r); code != exitError || m.Problem == nil || m.Problem.Code != problems.SSHWorkerWouldBeKilled.Code() {
+		t.Errorf("meridian host place = %+v, %d", m, code)
 	}
 	m, code := hostDo(t, env, sys, hostproto.OpProbe, hostproto.Request{Member: onHost, Demand: &hostproto.Demand{}})
 	if code != exitOK || m.Fit == nil || m.Fit.Problem == nil || m.Fit.Problem.Code != problems.SSHWorkerWouldBeKilled.Code() {

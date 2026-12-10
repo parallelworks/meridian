@@ -35,8 +35,10 @@ import (
 
 // hostAbout is what meridian host's usage says of it besides its summary.
 const hostAbout = `meridian host <operation> is the ssh backend's helper on a host: one of
-hello, probe, place, find, check, cancel or forget, which it does with the
-local backend, as the coordinator would on its own host. Once it has kept
+hello, probe, place, find, check, cancel, forget or status, which it does
+with the local backend, for a member of the ssh backend, or with the
+scheduler's commands, for a member of the slurm backend whose login node
+the host is, as the coordinator would on its own host. Once it has kept
 the user's other processes out of its memory, it says it is ready on
 standard output; only then does it read the request on standard input,
 which for place carries the attempt's bootstrap token; and it writes what
@@ -130,7 +132,8 @@ var hostKeyName = regexp.MustCompile(`[^a-z0-9.-]`)
 // runHost is meridian host: it does one operation of the protocol
 // hostproto documents, which a coordinator drives it with over a channel
 // to the host it runs on, with the local backend's Driver, whose state is
-// the host's own, and writes what it did. It exits 0 once it has, and 2
+// the host's own, or, for a scheduler's member, the scheduler's
+// (hostScheduler), and writes what it did. It exits 0 once it has, and 2
 // when what it writes is a problem or an error.
 func runHost(ctx context.Context, c *cli, fs *flag.FlagSet, args []string) int {
 	positional, err := parseFlags(fs, args)
@@ -226,7 +229,16 @@ func (h *hostOp) do(ctx context.Context, op string, req *hostproto.Request) host
 	if req.Member == nil {
 		return hostproto.Message{Error: "host: a request without its member"}
 	}
+	switch req.Member.Backend {
+	case "ssh":
+	case "slurm":
+		return h.scheduled(ctx, op, req)
+	default:
+		return hostproto.Message{Error: fmt.Sprintf("host: a member of the backend %q, which meridian host doesn't drive", req.Member.Backend)}
+	}
 	switch op {
+	case hostproto.OpStatus:
+		return hostproto.Message{Error: "host: status is a scheduler's member's alone"}
 	case hostproto.OpProbe:
 		return h.probe(ctx, req)
 	case hostproto.OpPlace:
@@ -275,15 +287,23 @@ func (h *hostOp) do(ctx context.Context, op string, req *hostproto.Request) host
 
 // hello says what the host is: its system, its user's home, its ID, how a
 // worker is started detached, the binary that runs, and the directories,
-// which it makes the user's own, if they aren't there, and checks.
+// which it makes the user's own, if they aren't there, and checks, but the
+// scheduler's submissions', which a scheduler's member's placement makes.
+// A host that can't start a worker detached, as one that would end it with
+// the session, says so (hostproto.Hello's DetachProblem) rather than fail:
+// hello is the host's, of whichever members, and a scheduler's member's
+// jobs start their workers on its cluster's compute nodes, not on the
+// host. The local backend's probe and place decide again, as they did.
 func (h *hostOp) hello(ctx context.Context) (*hostproto.Hello, error) {
 	paths, home, id, err := h.paths(ctx)
 	if err != nil {
 		return nil, err
 	}
 	detach, _, err := decideDetach(ctx, h.sys)
+	var detachProblem *problem.Problem
 	if err != nil {
-		return nil, err
+		detach = ""
+		detachProblem, _ = errors.AsType[*problem.Problem](err)
 	}
 	exe, digest, err := localbackend.Executable()
 	if err != nil {
@@ -300,7 +320,7 @@ func (h *hostOp) hello(ctx context.Context) (*hostproto.Hello, error) {
 	version, _ := buildVersion()
 	return &hostproto.Hello{
 		Version: version, OS: runtime.GOOS, Arch: runtime.GOARCH, Host: batch.HostName(), Home: home, MachineID: id,
-		Detach: detach, Binary: hostproto.Binary{Path: exe, Digest: digest}, Paths: paths,
+		Detach: detach, DetachProblem: detachProblem, Binary: hostproto.Binary{Path: exe, Digest: digest}, Paths: paths,
 	}, nil
 }
 
@@ -308,8 +328,10 @@ func (h *hostOp) hello(ctx context.Context) (*hostproto.Hello, error) {
 // the sockets' (sockets), the user's home, and the host's ID: the state
 // directory's hosts/<key>, which is this host's own where the home is
 // shared, as a cluster's nodes' homes are (hostKey); the cache directory's
-// bin; and the state directory's runs, which the hosts that share it share
-// (hostRunsDir).
+// bin; the state directory's runs, which the hosts that share it share
+// (hostRunsDir); and the scheduler's submissions' batch, in the home the
+// cluster's nodes share, as the slurm backend keeps them on the
+// coordinator's own login node (schedulerHome).
 func (h *hostOp) paths(ctx context.Context) (hostproto.Paths, string, string, error) {
 	home := h.c.getenv("HOME")
 	if !filepath.IsAbs(home) {
@@ -323,10 +345,15 @@ func (h *hostOp) paths(ctx context.Context) (hostproto.Paths, string, string, er
 	if err != nil {
 		return hostproto.Paths{}, "", "", err
 	}
+	shared, _, err := schedulerHome(h.c.getenv)
+	if err != nil {
+		return hostproto.Paths{}, "", "", err
+	}
 	return hostproto.Paths{
 		State: filepath.Join(dirs.State, "hosts", key),
 		Cache: filepath.Join(dirs.Cache, "bin"),
 		Runs:  hostRunsDir(h.c.getenv, home),
+		Batch: filepath.Join(shared, "batch"),
 	}, filepath.Clean(home), id, nil
 }
 

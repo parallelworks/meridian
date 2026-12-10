@@ -1,7 +1,10 @@
 // Package hostproto is the protocol of meridian host, the hidden command
-// through which a coordinator drives the local backend (backend/local) on
-// another host, over a channel it opens there, such as an SSH exec session:
-// the ssh backend's helper on the host.
+// through which a coordinator drives a backend on another host, over a
+// channel it opens there, such as an SSH exec session: the ssh backend's
+// helper on the host. It drives the local backend (backend/local) for a
+// member of the ssh backend, and a scheduler's Driver (backend/batch) for
+// a member of the slurm backend whose login node the host is, by
+// Member.Backend.
 //
 // # Framing
 //
@@ -31,24 +34,46 @@
 //
 // # Versions
 //
-// Version is the protocol's, which a helper of another protocol refuses
-// to be driven by: the coordinator checks Ready's Protocol, and, from
-// hello, the helper's Meridian version, before it sends anything secret.
-// A later version can add members and operations; it changes what none of
-// them means.
+// Version is the protocol's. The coordinator puts its own binary on the
+// host, or the same release's for the host's system, and checks, from
+// hello, the helper's Meridian version, so a helper and its coordinator
+// speak the same version; before it sends anything secret, it checks
+// Ready's Protocol, so that a helper of another version, as one a host
+// kept from an older release, is never driven. A later version can add
+// members and operations; it changes what none of them means.
+//
+// Version 2 adds, for a scheduler's member: status, which checks many
+// placements in one session; Request's Scope and Placements, and
+// Message's Scope and Statuses; Member.Settings, but host; Status's
+// Problem; Paths' Batch; and Hello's DetachProblem, as hello no longer
+// fails where the host can't start a worker detached.
+//
+// # A scheduler's member
+//
+// A scheduler's Driver on the host speaks of a job by the scheduler's own
+// ID and the name of the cluster it is on, its scope, as the scheduler
+// says it (backend/batch's Ref): the coordinator names placements with a
+// key that never leaves it. place and find say the scope the job is on;
+// check, cancel and forget are given it, in Scope, and refuse a job of
+// another than the helper's scheduler reaches
+// (scheduler_placement_elsewhere); and status says it, of each job it is
+// asked about, or, asked about none, only which it reaches.
 package hostproto
 
 import (
+	"time"
+
 	"github.com/parallelworks/foundation/problem"
 
 	"github.com/parallelworks/meridian/backend"
 )
 
 // Version is the protocol's version.
-const Version = 1
+const Version = 2
 
 // The operations, one for each of a backend.Driver's calls, with hello,
-// which says what the host is.
+// which says what the host is, and status, which checks a scheduler's
+// placements at once.
 const (
 	OpHello  = "hello"
 	OpProbe  = "probe"
@@ -57,10 +82,18 @@ const (
 	OpCheck  = "check"
 	OpCancel = "cancel"
 	OpForget = "forget"
+	OpStatus = "status"
 )
 
 // Ops are the operations, in the order the protocol documents them.
-var Ops = []string{OpHello, OpProbe, OpPlace, OpFind, OpCheck, OpCancel, OpForget}
+var Ops = []string{OpHello, OpProbe, OpPlace, OpFind, OpCheck, OpCancel, OpForget, OpStatus}
+
+// MaxPlacements is the most placements a status asks about: as many as a
+// scheduler's Driver asks its queue about in one command, so that a
+// session asks it once, in a Request of about 100 KiB, well within
+// MaxRequest. A coordinator that watches more on a host asks in as many
+// sessions as it takes.
+const MaxPlacements = 500
 
 // MaxRequest is the most bytes of a Request the helper reads.
 const MaxRequest = 1 << 20
@@ -78,13 +111,39 @@ const (
 // A Request is what the coordinator asks of the helper, once it is ready.
 // Each operation reads its own members, and refuses a Request without
 // them: Member for each but hello; Demand for probe; Place for place;
-// Attempt for find; and Placement for check, cancel and forget.
+// Attempt for find; Placement for check, cancel and forget, and, for a
+// scheduler's member, Scope; and, for status, Placements, and Scope where
+// there are any.
+//
+// Member is the member as the coordinator has it, but the ssh backend's
+// settings, format 1's ssh: keys, which name the host and its logins, and
+// can come from a password, and which the local backend doesn't read; and,
+// of a scheduler's member, its host setting, which names the login node,
+// for the coordinator alone. Status reads only its backend: the
+// placements it asks about can be several members'.
 type Request struct {
 	Member    *backend.Member    `json:"member,omitzero"`
 	Demand    *Demand            `json:"demand,omitzero"`
 	Place     *Place             `json:"place,omitzero"`
 	Attempt   string             `json:"attempt,omitempty"`
 	Placement *backend.Placement `json:"placement,omitzero"`
+	// Scope is the cluster, as the helper's scheduler names it, that the
+	// placements asked about are on, whose IDs are the scheduler's own.
+	Scope string `json:"scope,omitempty"`
+	// Placements are those status asks about, at most MaxPlacements.
+	Placements []Job `json:"placements,omitzero"`
+}
+
+// A Job is a scheduler's job status asks about: its attempt, and the
+// scheduler's own ID; with when the helper's checks first found it gone
+// without its records, and pending for a reason that won't clear, as the
+// last status said them, from which its grace, and its wait to be
+// withdrawn, count, since each session is a process of its own.
+type Job struct {
+	Attempt string    `json:"attempt"`
+	ID      string    `json:"id"`
+	Ended   time.Time `json:"ended,omitzero"`
+	Stuck   time.Time `json:"stuck,omitzero"`
 }
 
 // A Demand is a backend.Demand, what a job asks a member for, with the
@@ -147,6 +206,25 @@ type Message struct {
 	// Found is, for find, whether the attempt has a placement on the host.
 	Found  bool    `json:"found,omitzero"`
 	Status *Status `json:"status,omitzero"`
+	// Scope is, for a scheduler's member's place and find, and for status,
+	// the cluster the helper's scheduler reaches, as it names it.
+	Scope string `json:"scope,omitempty"`
+	// Statuses are, for status, what it found of each placement asked
+	// about, in order.
+	Statuses []JobStatus `json:"statuses,omitzero"`
+}
+
+// A JobStatus is what status found of a placement: its Status, or, where
+// it couldn't say, the Problem or the Error that says why, as a check's
+// Message would, which is that placement's own, and leaves the others'
+// be; and, as a Job says them, when checks first found it gone without
+// its records, and pending for a reason that won't clear, for the next.
+type JobStatus struct {
+	Status  *Status          `json:"status,omitzero"`
+	Problem *problem.Problem `json:"problem,omitzero"`
+	Error   string           `json:"error,omitempty"`
+	Ended   time.Time        `json:"ended,omitzero"`
+	Stuck   time.Time        `json:"stuck,omitzero"`
 }
 
 // Hello is what the host is, and where the helper keeps what it keeps.
@@ -165,8 +243,15 @@ type Hello struct {
 	// theirs.
 	MachineID string `json:"machineID"`
 	// Detach is how the helper starts a worker so that it outlives the
-	// session it was placed from: DetachSession or DetachScope.
-	Detach string `json:"detach"`
+	// session it was placed from: DetachSession or DetachScope; or "",
+	// where it can't now, as where the system would end the worker with
+	// the session, which DetachProblem says, or where what it would do
+	// isn't known for now, with no problem. The local backend's probe and
+	// place decide again, and say why; a scheduler's member starts no
+	// worker on the host, whose job runs it on a compute node, and needs
+	// none.
+	Detach        string           `json:"detach"`
+	DetachProblem *problem.Problem `json:"detachProblem,omitzero"`
 	// Binary is the file the helper runs, which a worker it places runs,
 	// with its digest, as sha256: and hex.
 	Binary Binary `json:"binary"`
@@ -210,6 +295,11 @@ type Paths struct {
 	// Runs holds runs' directories, which the hosts that share the
 	// user's home share, as a cluster's login and compute nodes do.
 	Runs string `json:"runs"`
+	// Batch holds a scheduler's submissions, in the home the cluster's
+	// nodes share whatever the state directory is, as a scheduler's
+	// Driver keeps them on the coordinator's own login node: it is made
+	// as a job is placed.
+	Batch string `json:"batch"`
 }
 
 // A Fit is a backend.Fit.
@@ -243,8 +333,9 @@ func (f *Fit) Fit() backend.Fit {
 
 // A Status is a backend.Status: State is unknown, queued, running or dead.
 type Status struct {
-	State string      `json:"state"`
-	End   backend.End `json:"end,omitempty"`
+	State   string           `json:"state"`
+	End     backend.End      `json:"end,omitempty"`
+	Problem *problem.Problem `json:"problem,omitzero"`
 }
 
 // The states, as Status names them.
@@ -256,7 +347,7 @@ func StatusOf(s backend.Status) *Status {
 	if int(s.State) >= 0 && int(s.State) < len(states) {
 		state = states[s.State]
 	}
-	return &Status{State: state, End: s.End}
+	return &Status{State: state, End: s.End, Problem: s.Problem}
 }
 
 // Status is the backend.Status s says: Unknown for a state it doesn't
@@ -264,7 +355,7 @@ func StatusOf(s backend.Status) *Status {
 func (s *Status) Status() backend.Status {
 	for i, name := range states {
 		if name == s.State {
-			return backend.Status{State: backend.State(i), End: s.End}
+			return backend.Status{State: backend.State(i), End: s.End, Problem: s.Problem}
 		}
 	}
 	return backend.Status{State: backend.Unknown}
