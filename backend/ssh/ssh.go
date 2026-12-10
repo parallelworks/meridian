@@ -201,9 +201,10 @@ func (d *Driver) tag(h *hostproto.Hello) (string, error) {
 	return d.hash("host", h.MachineID+"\x00"+h.Host)
 }
 
-// hostMember is what meridian host is given of m: all but its settings,
-// which name the host and the logins, and which the host's local backend
-// doesn't read.
+// hostMember is what meridian host is given of m, an ssh member: all but
+// its settings, which name the host and the logins, and which the host's
+// local backend doesn't read. A field added to backend.Member reaches the
+// host only once it is added here (TestMemberCrosses).
 func hostMember(m *backend.Member) *backend.Member {
 	return &backend.Member{
 		Name: m.Name, Backend: m.Backend, Isolation: m.Isolation, Resources: m.Resources,

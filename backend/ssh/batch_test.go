@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -514,5 +515,61 @@ func TestBatchNames(t *testing.T) {
 	}
 	if string(m.Settings) != `{"partition":"debug","host":"login.example.org","account":"x"}` {
 		t.Errorf("the member's own settings became %s", m.Settings)
+	}
+}
+
+// TestMemberCrosses checks which of a backend.Member's fields reach
+// meridian host: each of those listed, as it is; an ssh member's settings
+// never, and a scheduler's member's but its host. One added to
+// backend.Member fails here until it is decided whether it crosses, and
+// listed.
+func TestMemberCrosses(t *testing.T) {
+	crosses := []string{"Name", "Backend", "Isolation", "Resources", "MaxWalltimeSeconds", "MarginSeconds", "DefaultTimeoutSeconds"}
+	var m backend.Member
+	v := reflect.ValueOf(&m).Elem()
+	var fill func(reflect.Value)
+	fill = func(f reflect.Value) {
+		switch f.Kind() {
+		case reflect.String:
+			f.SetString("x")
+		case reflect.Int, reflect.Int64:
+			f.SetInt(7)
+		case reflect.Bool:
+			f.SetBool(true)
+		case reflect.Struct:
+			for i := range f.NumField() {
+				fill(f.Field(i))
+			}
+		case reflect.Slice:
+			f.Set(reflect.ValueOf(jsontext.Value(`{"host":"login","partition":"debug"}`)).Convert(f.Type()))
+		default:
+			t.Fatalf("a field of a kind the test doesn't set: %s", f.Kind())
+		}
+	}
+	fill(v)
+	sm, err := schedulerMember(&m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(sm.Settings) != `{"partition":"debug"}` {
+		t.Errorf("a scheduler's member's settings reach meridian host as %s", sm.Settings)
+	}
+	if hm := hostMember(&m); hm.Settings != nil {
+		t.Errorf("an ssh member's settings reach meridian host as %s", hm.Settings)
+	}
+	for _, got := range []*backend.Member{hostMember(&m), sm} {
+		g := reflect.ValueOf(got).Elem()
+		for i := range v.NumField() {
+			name := v.Type().Field(i).Name
+			switch {
+			case name == "Settings":
+			case !slices.Contains(crosses, name) && !g.Field(i).IsZero():
+				t.Errorf("backend.Member.%s reaches meridian host, which nobody decided", name)
+			case !slices.Contains(crosses, name):
+				t.Errorf("backend.Member.%s: decide whether it reaches meridian host, and list it", name)
+			case !reflect.DeepEqual(g.Field(i).Interface(), v.Field(i).Interface()):
+				t.Errorf("backend.Member.%s reaches meridian host as %v, not %v", name, g.Field(i).Interface(), v.Field(i).Interface())
+			}
+		}
 	}
 }

@@ -87,13 +87,14 @@ func (b *Batch) MemberKey(m *backend.Member) (string, error) {
 }
 
 // schedulerMember is what meridian host is given of m, a scheduler's
-// member: all of it, but its host setting, which names the login node,
-// and which the scheduler's Driver there, whose own login node it is,
-// must not see as another's.
+// member: what an ssh member gives of itself (hostMember), and its
+// settings, but its host setting, which names the login node, and which
+// the scheduler's Driver there, whose own login node it is, must not see
+// as another's.
 func schedulerMember(m *backend.Member) (*backend.Member, error) {
-	out := *m
+	out := hostMember(m)
 	if len(m.Settings) == 0 {
-		return &out, nil
+		return out, nil
 	}
 	var keys map[string]jsontext.Value
 	if err := jsonv2.Unmarshal(m.Settings, &keys); err != nil {
@@ -105,7 +106,7 @@ func schedulerMember(m *backend.Member) (*backend.Member, error) {
 		return nil, err
 	}
 	out.Settings = settings
-	return &out, nil
+	return out, nil
 }
 
 // A batchLogin is a Batch's batch.Login: meridian host on a member's
