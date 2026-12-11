@@ -128,8 +128,10 @@ func (br *batchRig) batch() *Batch {
 // keyUnseen fails the test where a request meridian host read held what
 // the coordinator alone knows: the Batch's key, or the Driver's, as hex
 // or base64; a tag the Batch's key makes of the cluster; the member's key,
-// or its hash; or the member's host, as a setting or as its value; or any
-// of the rig's secrets.
+// or its hash, but in a relay's request, which names the members' address
+// file and socket by it, as the login node sees them anyway; or the
+// member's host, as a setting or as its value; or any of the rig's
+// secrets.
 func (br *batchRig) keyUnseen() {
 	data, _ := os.ReadFile(br.requests)
 	tag, err := (&batch.IDs{Scheduler: "slurm", Key: br.key}).Tag("fixture")
@@ -148,7 +150,11 @@ func (br *batchRig) keyUnseen() {
 		br.t.Error("meridian host read no request: the test's shell logged none")
 	}
 	for line := range strings.Lines(string(data)) {
+		relay := strings.Contains(line, `"relay":{`)
 		for _, secret := range append(secrets, br.secrets...) {
+			if relay && strings.Contains(memberKey, secret) {
+				continue
+			}
 			if strings.Contains(line, secret) {
 				br.t.Errorf("meridian host read %q, which holds %q", line, secret)
 			}

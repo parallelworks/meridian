@@ -28,18 +28,23 @@ import (
 // as its host setting alone says, as ssh would reach it: a user, a port or
 // a jump host is the user's ssh_config's.
 //
-// A member's key, which names its login node, is batch- and the keyed
-// hash of its host (Driver.Key), never the host in the clear, the same
-// for every member of the same login node, of whichever partition, so
-// that one snapshot of a login node's jobs serves them all. meridian host
-// is given a member's settings, but its host, which is the coordinator's
-// to know; it speaks of jobs by the scheduler's own IDs, and the cluster's
-// name, which the Remote names placements by with its key, which the login
-// node is never given.
+// A login node is known by the keyed hash of its host (Driver.Key), never
+// the host in the clear, the same for every member of the same login node,
+// of whichever partition, so that one snapshot of a login node's jobs
+// serves them all. meridian host is given a member's settings, but its
+// host, which is the coordinator's to know; it speaks of jobs by the
+// scheduler's own IDs, and the cluster's name, which the Remote names
+// placements by with its key, which the login node is never given.
 //
-// The Batch is no backend.Forwarder yet: a member's workers on its
-// cluster's compute nodes would reach the coordinator through a relay on
-// the login node, which isn't built.
+// A member's workers, on its cluster's compute nodes, reach the
+// coordinator through a relay on its login node (Forward): meridian host
+// relay, which passes their connections on to a socket the coordinator
+// forwards there. A member's key (MemberKey), which names its relay, its
+// socket and its address file, is batch- and the keyed hash of its host
+// and of where its relay listens, so that the members of one login node
+// that listen alike share one relay, and one whose relay listens
+// elsewhere has its own, as the members of a batch.Driver's own login node
+// share its listeners.
 type Batch struct {
 	*batch.Remote
 	ssh *Driver
@@ -71,10 +76,34 @@ func (b *Batch) target(m *backend.Member) (sshconn.Target, error) {
 	return sshconn.Target{Host: s.Host}, nil
 }
 
-// MemberKey returns m's key: batch- and the keyed hash of its login node,
-// which says nothing of it in the clear, the same for every member of the
-// same login node.
+// MemberKey returns m's key: batch- and the keyed hash of its login node
+// and of where its relay listens, its network and its ports, which says
+// nothing of them in the clear, the same for every member of the same
+// login node that listens alike.
 func (b *Batch) MemberKey(m *backend.Member) (string, error) {
+	t, err := b.target(m)
+	if err != nil {
+		return "", err
+	}
+	s, err := b.Settings(m.Name, m.Settings)
+	if err != nil {
+		return "", err
+	}
+	network := ""
+	if s.Relay.Network.IsValid() {
+		network = s.Relay.Network.String()
+	}
+	h, err := b.ssh.hash("batch relay", fmt.Sprintf("%s\x00%s\x00%d-%d", t.Host, network, s.Relay.FirstPort, s.Relay.LastPort))
+	if err != nil {
+		return "", err
+	}
+	return "batch-" + h, nil
+}
+
+// loginKey returns the key of m's login node: login- and the keyed hash of
+// its host, the same for every member of the same login node, by which
+// the Remote keeps one snapshot of its jobs.
+func (b *Batch) loginKey(m *backend.Member) (string, error) {
 	t, err := b.target(m)
 	if err != nil {
 		return "", err
@@ -83,7 +112,7 @@ func (b *Batch) MemberKey(m *backend.Member) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return "batch-" + h, nil
+	return "login-" + h, nil
 }
 
 // schedulerMember is what meridian host is given of m, a scheduler's
@@ -113,7 +142,7 @@ func schedulerMember(m *backend.Member) (*backend.Member, error) {
 // login node, an exec session for each call.
 type batchLogin struct{ b *Batch }
 
-func (l batchLogin) MemberKey(m *backend.Member) (string, error) { return l.b.MemberKey(m) }
+func (l batchLogin) MemberKey(m *backend.Member) (string, error) { return l.b.loginKey(m) }
 
 // request returns what meridian host is asked of m, with what more adds.
 func request(m *backend.Member, more func(*hostproto.Request)) func(*host) (*hostproto.Request, error) {
@@ -153,12 +182,10 @@ func (l batchLogin) Probe(ctx context.Context, m *backend.Member, demand backend
 // PlaceJob submits the attempt's job on m's login node, through meridian
 // host, which chooses the run's directory, in the home the cluster's nodes
 // share, and is given the bootstrap token once it has hardened itself, as
-// the Driver's Place gives a host's. An endpoint of an address file, which
-// only a relay gives, it refuses: meridian host takes an address.
+// the Driver's Place gives a host's; the job's worker reaches the
+// coordinator through the relay whose address file the endpoint names
+// (Endpoint).
 func (l batchLogin) PlaceJob(ctx context.Context, m *backend.Member, req backend.PlaceRequest) (batch.Placed, error) {
-	if req.Coordinator.AddressFile != "" {
-		return batch.Placed{}, errors.New("ssh: a job on a login node reaches the coordinator at an address, not through an address file")
-	}
 	t, err := l.b.target(m)
 	if err != nil {
 		return batch.Placed{}, err
@@ -166,7 +193,7 @@ func (l batchLogin) PlaceJob(ctx context.Context, m *backend.Member, req backend
 	msg, h, err := l.b.ssh.run(ctx, t, nil, hostproto.OpPlace, request(m, func(r *hostproto.Request) {
 		r.Place = &hostproto.Place{
 			Attempt: req.Attempt, Name: req.Name,
-			Coordinator:    hostproto.Endpoint{Address: req.Coordinator.Address, KeyHash: req.Coordinator.KeyHash},
+			Coordinator:    hostproto.Endpoint{Address: req.Coordinator.Address, AddressFile: req.Coordinator.AddressFile, KeyHash: req.Coordinator.KeyHash},
 			BootstrapToken: req.BootstrapToken, TimeoutSeconds: req.TimeoutSeconds, Resources: req.Resources,
 			TraceParent: req.TraceParent, Run: req.Run, Store: l.b.ssh.Store, Root: req.Root, Path: req.Path,
 		}

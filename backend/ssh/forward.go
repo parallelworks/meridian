@@ -84,17 +84,25 @@ func (d *Driver) forward(ctx context.Context, m *backend.Member, t sshconn.Targe
 	if err != nil {
 		return nil, conn, err
 	}
+	l, err := listenUnix(ctx, conn, t, p)
+	return l, conn, err
+}
+
+// listenUnix asks sshd on t's host, which conn reaches, to listen at p, a
+// path in its sockets directory, once it has removed a socket a holder
+// before this one left there, as Forward says.
+func listenUnix(ctx context.Context, conn *sshconn.Conn, t sshconn.Target, p string) (net.Listener, error) {
 	if err := unlinkSocket(ctx, conn, p); err != nil {
-		return nil, conn, err
+		return nil, err
 	}
 	l, err := conn.ListenUnix(p)
 	switch {
 	case err == nil:
-		return l, conn, nil
+		return l, nil
 	case errors.Is(err, sshconn.ErrForwardingRefused):
-		return nil, conn, problems.SSHForwardingRefused.Problem(problems.Params{"host": t.Host, "path": p})
+		return nil, problems.SSHForwardingRefused.Problem(problems.Params{"host": t.Host, "path": p})
 	}
-	return nil, conn, err
+	return nil, err
 }
 
 // socket returns the path of m's socket on the host h: its sockets
@@ -105,7 +113,14 @@ func (d *Driver) socket(m *backend.Member, h *host) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	file := strings.TrimPrefix(name, "ssh-") + ".sock"
+	return socketIn(h, strings.TrimPrefix(name, "ssh-"))
+}
+
+// socketIn returns the path of the socket named by hash, a keyed hash's
+// hex, in the host h's sockets directory, which fits
+// hostproto.MaxSocketName.
+func socketIn(h *host, hash string) (string, error) {
+	file := hash + ".sock"
 	if len(file) > hostproto.MaxSocketName || !path.IsAbs(h.hello.Paths.Sockets) {
 		return "", fmt.Errorf("ssh: no socket of %d bytes in the sockets directory %q", len(file), h.hello.Paths.Sockets)
 	}
