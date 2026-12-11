@@ -60,7 +60,7 @@ func relayFile(h *host, key string) (string, error) {
 // does, and calls no Connect of it.
 func (b *Batch) Connect(ctx context.Context, m *backend.Member, _ backend.Endpoint) (backend.Endpoint, io.Closer, error) {
 	e, err := b.Endpoint(ctx, m)
-	return e, nil, err
+	return e, nopCloser{}, err
 }
 
 // Forward listens for m's workers on its login node: it asks sshd there to
@@ -98,7 +98,13 @@ func (b *Batch) Forward(ctx context.Context, m *backend.Member) (net.Listener, e
 
 // forward is Forward, once, of the member hm, as meridian host is given
 // it, whose target is t and whose key is key, over the pool's connection
-// to t, which it returns too, once it has it.
+// to t, which it returns too, once it has it: the listener of the
+// socket, which ends with the relay, once the relay says it listens. It
+// starts meridian host relay first, in one of the connection's sessions
+// held for long (sshconn.Conn.HeldScript), and only then forwards the
+// socket and asks the relay to listen: a connection that holds as many
+// relays as it may already is the member's problem, member_setting_invalid
+// of its relay (relays), before anything is forwarded.
 func (b *Batch) forward(ctx context.Context, t sshconn.Target, hm *backend.Member, key string) (net.Listener, *sshconn.Conn, error) {
 	conn, h, err := b.ssh.learned(ctx, t)
 	if err != nil {
@@ -108,51 +114,55 @@ func (b *Batch) forward(ctx context.Context, t sshconn.Target, hm *backend.Membe
 	if err != nil {
 		return nil, conn, err
 	}
-	fl, err := listenUnix(ctx, conn, t, socket)
-	if err != nil {
-		return nil, conn, err
-	}
-	l, err := b.relay(ctx, conn, h, t, fl, &hostproto.Request{Member: hm, Relay: &hostproto.Relay{Socket: socket, Key: key}})
-	if err != nil {
-		_ = fl.Close()
-		return nil, conn, err
-	}
-	return l, conn, nil
-}
-
-// relay runs meridian host relay on the login node h, which conn reaches,
-// t's, with req, and returns, once it says it listens, the listener of fl,
-// the socket it passes connections on to, which ends with it. The relay's
-// session lives as long as the listener, whatever ctx does once it has
-// returned.
-func (b *Batch) relay(ctx context.Context, conn *sshconn.Conn, h *host, t sshconn.Target, fl net.Listener, req *hostproto.Request) (net.Listener, error) {
+	// The relay's session lives as long as its listener, whatever ctx
+	// does once forward has returned.
 	rctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	stop := context.AfterFunc(ctx, cancel)
-	sc, err := startHelper(rctx, conn, h.binary.Path, hostproto.OpRelay)
+	sc, err := conn.HeldScript(rctx, helperScript(h.binary.Path, hostproto.OpRelay))
 	if err != nil {
 		stop()
 		cancel()
-		return nil, &unsentError{err}
+		if errors.Is(err, sshconn.ErrHeldFull) {
+			return nil, conn, problems.MemberSettingInvalid.Problem(problems.Params{"member": hm.Name, "key": "relay", "reason": "relays"})
+		}
+		if ctx.Err() == nil {
+			b.ssh.drop(conn, h)
+		}
+		return nil, conn, &unsentError{err}
 	}
-	m, err := converse(rctx, sc, t.Host, hostproto.OpRelay, req, true)
+	fl, err := listenUnix(ctx, conn, t, socket)
+	if err != nil {
+		stop()
+		_ = sc.Close()
+		cancel()
+		return nil, conn, err
+	}
+	msg, err := converse(rctx, sc, t.Host, hostproto.OpRelay, &hostproto.Request{Member: hm, Relay: &hostproto.Relay{Socket: socket, Key: key}}, true)
 	if !stop() && err == nil {
 		err = ctx.Err()
 	}
-	if err == nil && (m.Relay == nil || len(m.Relay.Addresses) == 0) {
+	if err == nil && (msg.Relay == nil || len(msg.Relay.Addresses) == 0) {
 		err = errors.New("ssh: meridian host's relay said nowhere it listens")
 	}
 	if err != nil {
 		_ = sc.Close()
 		cancel()
-		if m == nil && ctx.Err() == nil {
+		_ = fl.Close()
+		if msg == nil && ctx.Err() == nil {
 			b.ssh.drop(conn, h)
 		}
-		return nil, err
+		return nil, conn, err
 	}
 	l := &relayListener{Listener: fl, sc: sc, cancel: cancel, ended: make(chan struct{})}
 	go l.watch()
-	return l, nil
+	return l, conn, nil
 }
+
+// A nopCloser closes nothing: what Connect returns, for a member whose
+// workers the coordinator serves through Forward.
+type nopCloser struct{}
+
+func (nopCloser) Close() error { return nil }
 
 // relayEnd is how long a relay's listener waits, as it closes, for the
 // relay to end once its input has, so that it has removed its address
@@ -174,7 +184,9 @@ type relayListener struct {
 
 // watch waits for the relay to end, which it says it does with a message
 // of why, as one whose socket doesn't answer, or by ending its output; and
-// then closes the socket's listener, which ends Accept.
+// then closes the socket's listener, which ends Accept, and the relay's
+// session, which gives its place on the connection back at once, before
+// the listener's holder closes it.
 func (l *relayListener) watch() {
 	m, err := readMessage(l.sc)
 	switch {
@@ -189,6 +201,7 @@ func (l *relayListener) watch() {
 	}
 	close(l.ended)
 	_ = l.Listener.Close()
+	_ = l.sc.Close()
 }
 
 // Accept returns the next connection the socket forwards; once the

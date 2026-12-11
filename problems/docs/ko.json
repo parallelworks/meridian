@@ -3117,10 +3117,11 @@
   },
   "member_setting_invalid": {
     "title": "백엔드가 쓸 수 없는 구성원의 설정",
-    "why": "slurm 백엔드의 구성원은 groups.yaml에서 다음 설정을 받습니다. 텍스트인 partition, account, qos, reservation, 1 이상의 정수인 nodes, true 또는 false인 exclusive, 텍스트인 gpu-type, 워크플로의 timeout:처럼 쓰는 기간인 walltime, network와 ports로 이루어진 relay(network는 relay.network로 쓰며, 10.1.0.0/16처럼 CIDR 표기로 쓴, 모든 주소가 사설인 네트워크로, 구성원의 워커는 그 안에 있는 로그인 노드의 주소에서 코디네이터에 닿습니다. ports는 relay.ports로 쓰며, 기다리는 포트나 60001-63000 같은 포트 범위입니다), 그리고 로그인 노드인 host입니다. Meridian이 실행되는 머신이 아니면 Meridian이 SSH로 접속하며, ssh 별칭이나 호스트의 이름 또는 주소입니다. 받지 않는 키, 다른 형식의 값, 제어 문자가 든 텍스트처럼 쓸 수 없는 값은 무시하지 않고 거부합니다. 작업이 구성원이 말한 것과 다르게 제출되는 일이 없도록 하기 위해서입니다. 구성원의 max-walltime과 walltime은 스케줄러가 작업에 적용할 파티션의 MaxTime보다 길 수 없습니다. 또한 클러스터에 기본 파티션이 없으면 구성원이 파티션을 지정해야 합니다.",
+    "why": "slurm 백엔드의 구성원은 groups.yaml에서 다음 설정을 받습니다. 텍스트인 partition, account, qos, reservation, 1 이상의 정수인 nodes, true 또는 false인 exclusive, 텍스트인 gpu-type, 워크플로의 timeout:처럼 쓰는 기간인 walltime, network와 ports로 이루어진 relay(network는 relay.network로 쓰며, 10.1.0.0/16처럼 CIDR 표기로 쓴, 모든 주소가 사설인 네트워크로, 구성원의 워커는 그 안에 있는 로그인 노드의 주소에서 코디네이터에 닿습니다. ports는 relay.ports로 쓰며, 기다리는 포트나 60001-63000 같은 포트 범위입니다), 그리고 로그인 노드인 host입니다. Meridian이 실행되는 머신이 아니면 Meridian이 SSH로 접속하며, ssh 별칭이나 호스트의 이름 또는 주소입니다. 받지 않는 키, 다른 형식의 값, 제어 문자가 든 텍스트처럼 쓸 수 없는 값은 무시하지 않고 거부합니다. 작업이 구성원이 말한 것과 다르게 제출되는 일이 없도록 하기 위해서입니다. 구성원의 max-walltime과 walltime은 스케줄러가 작업에 적용할 파티션의 MaxTime보다 길 수 없습니다. 또한 클러스터에 기본 파티션이 없으면 구성원이 파티션을 지정해야 합니다. relay 설정이 다른 로그인 노드의 구성원은 각자 그곳에 자기 릴레이를 둡니다. 릴레이는 실행되는 동안 Meridian의 다른 요청이 쓰는 8개와 별도로 SSH 연결의 세션 하나를 씁니다. sshd의 기본 MaxSessions는 10이므로, Meridian은 한 로그인 노드 연결에서 릴레이를 많아야 2개 실행하며, 세 번째 릴레이가 될 구성원은 거부합니다(relays).",
     "fix": [
       "메시지에 따라 groups.yaml의 설정을 고치세요.",
-      "scontrol show partition은 파티션의 한도와 어느 파티션이 기본인지를 보여 줍니다."
+      "scontrol show partition은 파티션의 한도와 어느 파티션이 기본인지를 보여 줍니다.",
+      "구성원이 세 번째 릴레이를 실행하게 된다고 메시지가 말하면, 한 로그인 노드의 구성원에게 같은 relay 설정을 주거나 아무것도 주지 않아, 릴레이 하나를 함께 쓰게 하세요."
     ]
   },
   "scheduler_partition_unknown": {

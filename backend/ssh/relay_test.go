@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/json/jsontext"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"os"
@@ -20,6 +21,9 @@ import (
 	"github.com/parallelworks/meridian/backend/hostproto"
 	"github.com/parallelworks/meridian/backend/slurm"
 	"github.com/parallelworks/meridian/backend/ssh/internal/sshconn"
+	"github.com/parallelworks/meridian/internal/kindtest"
+	"github.com/parallelworks/meridian/internal/leaktest"
+	"github.com/parallelworks/meridian/problems"
 	"github.com/parallelworks/meridian/workerapi"
 )
 
@@ -31,7 +35,7 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
-		runtime.Gosched()
+		time.Sleep(20 * time.Millisecond) //nolint:forbidigo // a process ending on the host, which nothing here signals
 	}
 }
 
@@ -85,6 +89,9 @@ func (br *batchRig) relays() []int {
 // meridian host reads the member's key, in the relay's request, and
 // nothing the coordinator alone knows (keyUnseen).
 func TestBatchForward(t *testing.T) {
+	// The listener's goroutine that waits for its relay to end, the
+	// relay's session, and its context, end on each way it closes.
+	leaktest.Check(t)
 	br := newBatchRig(t)
 	key, err := br.b.MemberKey(br.m)
 	if err != nil || !batch.ValidMemberKey(key) {
@@ -184,6 +191,72 @@ func TestBatchForward(t *testing.T) {
 	}
 	if _, err := os.Lstat(file); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the address file of a relay that ended: %v", err)
+	}
+	waitFor(t, "the ended relay's session to end", func() bool { return br.server.OpenSessions() < sessions && len(br.relays()) == 0 })
+
+	// A connection that drops ends the forwarding, and so the listener,
+	// and the relay with its session.
+	l = br.forwardBatch()
+	defer l.Close()
+	go func() {
+		_, err := l.Accept()
+		ended <- err
+	}()
+	br.server.Drop()
+	select {
+	case err := <-ended:
+		if err == nil {
+			t.Error("the listener of a connection that dropped accepts")
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the listener of a connection that dropped didn't end")
+	}
+	waitFor(t, "the relay of a connection that dropped to end", func() bool { return len(br.relays()) == 0 })
+}
+
+// TestBatchRelays checks that a login node's connection runs at most
+// sshconn.MaxHeld relays, apart from the sessions of Meridian's other
+// requests: on a connection of two of those, two relays of members whose
+// relays listen apart run, a third member's is refused at once, saying
+// why, and the login node still checks and places jobs.
+func TestBatchRelays(t *testing.T) {
+	br := newBatchRig(t)
+	br.d.Pool.Dialer.Sessions = 2
+	members := make([]*backend.Member, sshconn.MaxHeld+1)
+	for i := range members {
+		members[i] = &backend.Member{
+			Name: fmt.Sprintf("cluster%d", i), Backend: "slurm", Isolation: "host",
+			Settings: jsontext.Value(fmt.Sprintf(`{"host":"login","partition":"debug","relay":{"ports":"%d"}}`, 47100+i)),
+		}
+	}
+	for _, m := range members[:sshconn.MaxHeld] {
+		var l net.Listener
+		err := askAgain(t, func() (err error) {
+			l, err = br.b.Forward(ctx(t, time.Minute), m)
+			return err
+		})
+		if err != nil {
+			t.Fatalf("Forward(%s): %v", m.Name, err)
+		}
+		defer l.Close()
+	}
+	start := time.Now()
+	_, err := br.b.Forward(ctx(t, 20*time.Second), members[sshconn.MaxHeld])
+	if p := kindtest.Want(t, err, problems.MemberSettingInvalid); p.Params["key"] != "relay" || p.Params["reason"] != "relays" {
+		t.Errorf("the problem's params are %v", p.Params)
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("the third relay was refused after %v", took)
+	}
+	if _, err := (batchLogin{br.b}).Scope(ctx(t, 20*time.Second), br.m); err != nil {
+		t.Errorf("a status beside the relays: %v", err)
+	}
+	p, err := br.b.Place(ctx(t, 20*time.Second), br.m, backend.PlaceRequest{
+		Attempt: "attempt-1", Run: "run1", Name: "meridian-run1-job",
+		Coordinator: backend.Endpoint{AddressFile: "/x.json"}, BootstrapToken: "token", TimeoutSeconds: 600,
+	})
+	if err != nil || p.ID == "" {
+		t.Errorf("a place beside the relays: %+v, %v", p, err)
 	}
 }
 

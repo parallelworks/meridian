@@ -161,7 +161,13 @@ func call(ctx context.Context, conn *sshconn.Conn, path, host, op string, req *h
 // startHelper runs meridian host op, the binary at path on the host conn
 // reaches, as call says, and returns its script, which ends with ctx.
 func startHelper(ctx context.Context, conn *sshconn.Conn, path, op string) (*sshconn.Script, error) {
-	return conn.Script(ctx, "unset GODEBUG; exec "+sshconn.Quote(path)+" host "+op)
+	return conn.Script(ctx, helperScript(path, op))
+}
+
+// helperScript is the script that runs meridian host op, the binary at
+// path, as call says.
+func helperScript(path, op string) string {
+	return "unset GODEBUG; exec " + sshconn.Quote(path) + " host " + op
 }
 
 // converse writes req to sc, meridian host op on host, once it says it is

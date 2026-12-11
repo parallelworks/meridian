@@ -3117,10 +3117,11 @@
   },
   "member_setting_invalid": {
     "title": "其后端无法使用的成员设置",
-    "why": "slurm 后端的成员在 groups.yaml 中接受以下设置：文本形式的 partition、account、qos 和 reservation；至少为 1 的整数 nodes；true 或 false 的 exclusive；文本形式的 gpu-type；写法与工作流的 timeout: 相同的时长 walltime；relay，由 network 和 ports 组成的映射：network（写作 relay.network）是 CIDR 表示法的网络，例如 10.1.0.0/16，其所有地址都必须是私有地址，成员的工作进程通过登录节点在其中的地址连接协调器；ports（写作 relay.ports）是监听的端口或端口范围，例如 60001-63000；以及 host，即登录节点：当它不是 Meridian 运行所在的机器时，Meridian 会通过 SSH 连接它，写作 ssh 别名，或主机的名称或地址。不接受的键、类型不对的值，或无法使用的值（例如含控制字符的文本）会被拒绝而不是被忽略，这样作业就绝不会以成员所说之外的方式提交。成员的 max-walltime 和 walltime 不能超过其分区的 MaxTime，调度器会让作业受该限制约束；如果集群没有默认分区，成员必须指定一个分区。",
+    "why": "slurm 后端的成员在 groups.yaml 中接受以下设置：文本形式的 partition、account、qos 和 reservation；至少为 1 的整数 nodes；true 或 false 的 exclusive；文本形式的 gpu-type；写法与工作流的 timeout: 相同的时长 walltime；relay，由 network 和 ports 组成的映射：network（写作 relay.network）是 CIDR 表示法的网络，例如 10.1.0.0/16，其所有地址都必须是私有地址，成员的工作进程通过登录节点在其中的地址连接协调器；ports（写作 relay.ports）是监听的端口或端口范围，例如 60001-63000；以及 host，即登录节点：当它不是 Meridian 运行所在的机器时，Meridian 会通过 SSH 连接它，写作 ssh 别名，或主机的名称或地址。不接受的键、类型不对的值，或无法使用的值（例如含控制字符的文本）会被拒绝而不是被忽略，这样作业就绝不会以成员所说之外的方式提交。成员的 max-walltime 和 walltime 不能超过其分区的 MaxTime，调度器会让作业受该限制约束；如果集群没有默认分区，成员必须指定一个分区。登录节点上 relay 设置不同的成员各自在那里有自己的中继；中继运行期间会占用 SSH 连接的一个会话，独立于 Meridian 其他请求所用的 8 个，低于 sshd 默认的 MaxSessions（10）：因此 Meridian 在一个登录节点的连接上最多运行 2 个中继，其中继会成为第三个的成员会被拒绝（relays）。",
     "fix": [
       "按消息所说，修改 groups.yaml 中的设置。",
-      "scontrol show partition 会显示分区的限制，以及哪个分区是默认分区。"
+      "scontrol show partition 会显示分区的限制，以及哪个分区是默认分区。",
+      "如果消息说某个成员会运行第三个中继，请给同一登录节点的成员相同的 relay 设置，或都不设置，让它们共用一个中继。"
     ]
   },
   "scheduler_partition_unknown": {
