@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/parallelworks/meridian/backend"
 	"github.com/parallelworks/meridian/problems"
@@ -17,11 +18,19 @@ func TestWire(t *testing.T) {
 		v    any
 		want string
 	}{
-		{Message{Protocol: Version, Ready: true}, `{"protocol":1,"ready":true}`},
+		{Message{Protocol: Version, Ready: true}, `{"protocol":2,"ready":true}`},
 		{Request{Member: &backend.Member{Name: "m", Backend: "ssh"}, Demand: &Demand{}}, `{"member":{"name":"m","backend":"ssh"},"demand":{}}`},
 		{Request{Member: &backend.Member{Name: "m", Backend: "ssh"}, Demand: &Demand{Parked: []string{"a1"}}}, `{"member":{"name":"m","backend":"ssh"},"demand":{"parked":["a1"]}}`},
-		{Message{Protocol: Version, Status: StatusOf(backend.Status{State: backend.Dead, End: backend.EndWithdrawn})}, `{"protocol":1,"status":{"state":"dead","end":"withdrawn"}}`},
-		{Message{Protocol: Version, Error: "busy"}, `{"protocol":1,"error":"busy"}`},
+		{Message{Protocol: Version, Status: StatusOf(backend.Status{State: backend.Dead, End: backend.EndWithdrawn})}, `{"protocol":2,"status":{"state":"dead","end":"withdrawn"}}`},
+		{Message{Protocol: Version, Error: "busy"}, `{"protocol":2,"error":"busy"}`},
+		{
+			Request{Member: &backend.Member{Name: "m", Backend: "slurm"}, Scope: "c1", Placements: []Job{{Attempt: "a1", ID: "7"}, {Attempt: "a2", ID: "8", Ended: time.Unix(1_800_000_000, 0).UTC()}}},
+			`{"member":{"name":"m","backend":"slurm"},"scope":"c1","placements":[{"attempt":"a1","id":"7"},{"attempt":"a2","id":"8","ended":"2027-01-15T08:00:00Z"}]}`,
+		},
+		{
+			Message{Protocol: Version, Scope: "c1", Statuses: []JobStatus{{ID: "7", Status: StatusOf(backend.Status{State: backend.Queued})}, {ID: "8", Error: "busy"}}},
+			`{"protocol":2,"scope":"c1","statuses":[{"id":"7","status":{"state":"queued"}},{"id":"8","error":"busy"}]}`,
+		},
 	} {
 		data, err := jsonv2.Marshal(tc.v, jsonv2.Deterministic(true))
 		if err != nil || string(data) != tc.want {
@@ -36,9 +45,6 @@ func TestRoundTrip(t *testing.T) {
 		if got := StatusOf(s).Status(); got != s {
 			t.Errorf("%+v came back %+v", s, got)
 		}
-	}
-	if got := (&Status{State: "lost"}).Status(); got.State != backend.Unknown {
-		t.Errorf("a state the protocol doesn't have is %+v", got)
 	}
 	fit := backend.Fit{
 		Problem:      problems.ResourcesExceedMember.Problem(problems.Params{"member": "m", "resource": "cpu", "asks": int64(2), "offers": int64(1)}),
@@ -65,6 +71,54 @@ func TestRoundTrip(t *testing.T) {
 	}
 	if d := (&Demand{Resources: backend.Resources{Memory: 1}, TimeoutSeconds: 2, Parked: []string{"a1"}}).Demand(); d.Resources.Memory != 1 || d.TimeoutSeconds != 2 || !slices.Equal(d.Parked, []string{"a1"}) {
 		t.Errorf("the demand is %+v", d)
+	}
+}
+
+// TestStatusRoundTrip checks that a status goes over the wire and back
+// as it was: its placements, each with what it says, a dead job's problem
+// among it, of which one that couldn't be checked has its own problem or
+// error, and the times its checks first found it gone or stuck.
+func TestStatusRoundTrip(t *testing.T) {
+	vanished := problems.SchedulerJobVanished.Problem(problems.Params{"id": "7"})
+	elsewhere := problems.SchedulerPlacementElsewhere.Problem(problems.Params{"host": "login1"})
+	ended := time.Unix(1_800_000_000, 0)
+	m := Message{Protocol: Version, Scope: "c1", Statuses: []JobStatus{
+		{Status: StatusOf(backend.Status{State: backend.Dead, Problem: vanished})},
+		{Status: StatusOf(backend.Status{State: backend.Unknown}), Problem: elsewhere},
+		{Status: StatusOf(backend.Status{State: backend.Unknown}), Error: "busy", Ended: ended, Stuck: ended.Add(time.Second)},
+	}}
+	data, err := jsonv2.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back Message
+	if err := jsonv2.Unmarshal(data, &back, jsonv2.RejectUnknownMembers(true)); err != nil {
+		t.Fatal(err)
+	}
+	if len(back.Statuses) != 3 || back.Scope != "c1" {
+		t.Fatalf("%s came back %+v", data, back)
+	}
+	if got := back.Statuses[0].Status.Status(); got.State != backend.Dead || got.Problem == nil || got.Problem.Code != vanished.Code || got.Problem.Params["id"] != "7" {
+		t.Errorf("a dead job's problem came back %+v", got)
+	}
+	if got := back.Statuses[1]; got.Problem == nil || got.Problem.Code != elsewhere.Code || got.Status.Status().State != backend.Unknown {
+		t.Errorf("a placement's own problem came back %+v", got)
+	}
+	if got := back.Statuses[2]; got.Error != "busy" || !got.Ended.Equal(ended) || !got.Stuck.Equal(ended.Add(time.Second)) {
+		t.Errorf("a placement's error came back %+v", got)
+	}
+	req := Request{Member: &backend.Member{Name: "m", Backend: "slurm"}, Scope: "c1", Placements: []Job{{Attempt: "a1", ID: "7", Ended: ended, Stuck: ended}}}
+	if data, err = jsonv2.Marshal(req); err != nil {
+		t.Fatal(err)
+	}
+	var backReq Request
+	err = jsonv2.Unmarshal(data, &backReq, jsonv2.RejectUnknownMembers(true))
+	if same := len(backReq.Placements) == 1 && backReq.Placements[0].Attempt == "a1" && backReq.Placements[0].ID == "7" &&
+		backReq.Placements[0].Ended.Equal(ended) && backReq.Placements[0].Stuck.Equal(ended); err != nil || !same || backReq.Scope != "c1" {
+		t.Errorf("%+v came back %+v, %v", req, backReq, err)
+	}
+	if got := (&Status{State: "lost"}).Status(); got.State != backend.Unknown {
+		t.Errorf("a state the protocol doesn't have is %+v", got)
 	}
 }
 

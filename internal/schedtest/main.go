@@ -50,9 +50,10 @@ func command(ctx context.Context, state, name string, args []string, stdin io.Re
 	err := update(ctx, state, func(s *State) error {
 		s.Calls = append(s.Calls, Call{Command: name, Args: args, TimeFormat: os.Getenv("SLURM_TIME_FORMAT")})
 		delay = s.Delay[name]
-		if fs := s.Fail[name]; len(fs) > 0 {
-			fail = &fs[0]
-			s.Fail[name] = fs[1:]
+		fs := s.Fail[name]
+		if i := slices.IndexFunc(fs, func(f Failure) bool { return f.Arg == "" || slices.Contains(args, f.Arg) }); i >= 0 {
+			fail = &fs[i]
+			s.Fail[name] = slices.Delete(slices.Clone(fs), i, i+1)
 		}
 		return nil
 	})

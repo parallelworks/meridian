@@ -31,6 +31,7 @@ import (
 	"github.com/parallelworks/meridian/backend/ssh/internal/hostbin"
 	"github.com/parallelworks/meridian/backend/ssh/internal/sshconn"
 	"github.com/parallelworks/meridian/internal/kindtest"
+	"github.com/parallelworks/meridian/internal/schedtest"
 	"github.com/parallelworks/meridian/internal/sshtest"
 	"github.com/parallelworks/meridian/problems"
 )
@@ -58,6 +59,9 @@ var built struct {
 var buildDir string
 
 func TestMain(m *testing.M) {
+	// The fake Slurm cluster's commands, on a login node's PATH, are this
+	// binary.
+	schedtest.Main()
 	var err error
 	if buildDir, err = os.MkdirTemp("", "meridian-ssh-test-"); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -877,7 +881,7 @@ func TestCallOutsideProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ready := `printf '%s\n' '{"protocol":1,"ready":true}'; read -r request; `
+	ready := fmt.Sprintf(`printf '%%s\n' '{"protocol":%d,"ready":true}'; read -r request; `, hostproto.Version)
 	for _, tc := range []struct {
 		name, script string
 		check        func(*testing.T, *hostproto.Message, error)
@@ -908,8 +912,9 @@ func TestCallOutsideProtocol(t *testing.T) {
 				}
 			},
 		},
+		// A helper of version 1, as a host kept from an older release.
 		{
-			"version", `printf '%s\n' '{"protocol":2,"ready":true}'`,
+			"version", `printf '%s\n' '{"protocol":1,"ready":true}'`,
 			func(t *testing.T, m *hostproto.Message, err error) {
 				if _, ok := errors.AsType[*problem.Problem](err); ok || err == nil {
 					t.Errorf("a helper of another protocol gives %v", err)
@@ -953,7 +958,7 @@ func TestCallOutsideProtocol(t *testing.T) {
 			},
 		},
 		{
-			"error", ready + `printf '%s\n' '{"protocol":1,"error":"host: busy"}'; exit 2`,
+			"error", ready + fmt.Sprintf(`printf '%%s\n' '{"protocol":%d,"error":"host: busy"}'; exit 2`, hostproto.Version),
 			func(t *testing.T, m *hostproto.Message, err error) {
 				if _, ok := errors.AsType[*problem.Problem](err); ok || err == nil || !strings.Contains(err.Error(), "host: busy") {
 					t.Errorf("an error it says gives %v", err)

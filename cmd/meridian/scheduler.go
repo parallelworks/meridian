@@ -294,8 +294,13 @@ func copyBinary(run, dir, digest string) (fs.FileInfo, error) {
 
 // A schedulerDriver is the slurm backend's driver, which routes each
 // member by where its login node is: this machine, for a member without
-// a host, whose driver is local; or another, which a later release reaches
-// over SSH, whose backend isn't built yet (backend_not_built).
+// a host, whose driver is local; or another, which it doesn't drive yet
+// (backend_not_built). backend/ssh's Batch drives such a login node
+// through meridian host, but its jobs' workers, on the cluster's compute
+// nodes, can't reach the coordinator until a relay on the login node
+// passes their connections on, which isn't built: only then are its
+// members routed to it, rather than placed where nothing of theirs could
+// run. Its EndWait then counts too.
 type schedulerDriver struct {
 	settings func(member string, raw jsontext.Value) (*batch.Settings, error)
 	local    *batch.Driver
@@ -306,8 +311,11 @@ type schedulerDriver struct {
 
 var _ backend.Forwarder = (*schedulerDriver)(nil)
 
-// of returns the driver of m's login node, or why there is none. A member
-// whose settings don't decode is local's, whose calls say so.
+// of returns the driver of m's login node, or why there is none: a member
+// with a host is backend_not_built until its workers can reach the
+// coordinator through a relay on its login node, which routes it to
+// backend/ssh's Batch. A member whose settings don't decode is local's,
+// whose calls say so.
 func (s *schedulerDriver) of(m *backend.Member) (backend.Forwarder, error) {
 	if set, err := s.settings(m.Name, m.Settings); err == nil && set.Host != "" {
 		return nil, problems.BackendNotBuilt.Problem(problems.Params{"member": m.Name, "backend": m.Backend})

@@ -4931,8 +4931,10 @@ runtime, or, of the first two, none, which is a rootless container, has
 `isolation_not_built`, so placement leaves it out rather than run its
 jobs on the host. A member of another backend has `backend_not_built`
 (`backend.NotBuilt`), and so has a `slurm` member that names another
-login node than this machine (`host`), until Meridian reaches one over
-SSH.
+login node than this machine (`host`): a driver of that login node's
+scheduler over SSH exists, but isn't used, as its jobs' workers couldn't
+reach the coordinator through it yet, so Meridian never connects to the
+login node.
 
 The `local` backend starts `meridian worker` from the binary that places
 it, once it has checked that no other user can change that binary, or the
@@ -4993,14 +4995,57 @@ itself, as `meridian run` does, says it is ready, and only then reads the
 request, which for `place` carries the bootstrap token, so the token
 reaches only a hardened process, and never its arguments or environment.
 The coordinator runs it without the session's `GODEBUG`, as it runs a
-worker, and is given none of a member's settings, which name the host and
-its logins. One that stops before it answers, saying why on its standard
-error, as `meridian` says a problem before it runs a command, as a binary
+worker, and is given none of an `ssh` member's settings, which name the
+host and its logins. The coordinator puts its own binary there, and
+checks the release `hello` says, so the two speak the same version of
+the protocol, 2 today; a helper of another, as one a host kept from an
+earlier release, isn't driven. One that stops before it answers, saying
+why on its standard error, as `meridian` says a problem before it runs a
+command, as a binary
 out of FIPS 140-only mode does, is `ssh_host_helper_failed`.
 `place` returns once the worker has taken its token, and a worker that
 ends first, as one `systemd-run` couldn't start does, or doesn't ask for
 it within a minute, is stopped, and isn't placed
-(`worker_token_not_taken`). On the host:
+(`worker_token_not_taken`). `hello` doesn't fail where the host can't
+start a worker detached, as below: it says why, since what it says is
+the host's, for whichever member, and `probe` and `place` refuse as
+they did.
+
+`meridian host` drives a cluster's login node's scheduler too, for a
+`slurm` member that names it (`host`), as the backend does on a login
+node Meridian runs on ([The `slurm` and `pbs`
+backends](#the-slurm-and-pbs-backends)), keeping what the compute nodes
+read in the home the cluster's nodes share. No worker starts on the
+login node, so it needs no way to start one detached, and a login node
+where the user doesn't linger serves it. It is given the member's
+settings, but `host`, which only the coordinator needs, and speaks of a
+job by Slurm's own ID and the cluster's name, as Slurm names it: `place`
+and `find` say the cluster, and `status`, `cancel` and `forget` are
+given it, and refuse a job of another than Slurm's commands there reach
+(`scheduler_placement_elsewhere`), which the coordinator gives as of the
+login node the member names; a job is checked with `status`, not
+`check`. The coordinator names placements by a
+keyed hash of the cluster, as on its own login node, with a key the
+login node is never given. A job's ID is its cluster's, and its
+submission is in the home the cluster's nodes share, so a connection
+made again that reaches another login node of the same cluster checks,
+cancels and forgets it as the first would; one whose name now reaches
+another cluster can't (`scheduler_placement_elsewhere`), which the
+coordinator learns once for each connection, and again once what it
+said is 15 seconds old. A check reads a snapshot of
+every job the coordinator watches on the login node, at most 15 seconds
+old, which one `status` session, of at most 500 jobs, makes, as Slurm's
+`squeue` is asked about as many; each session is a process of its own,
+so the coordinator keeps, between them, when checks first found a job
+gone without its records, or pending for a reason that won't clear,
+which its grace, and its wait to be withdrawn, count from. What a
+`probe` says is kept for 30 seconds, as long as an estimate is kept, so
+that the coordinator's second look, as it places the job, asks the
+login node nothing. None of this is used yet: such a member has
+`backend_not_built` until its workers can reach the coordinator through
+the login node.
+
+On the host:
 - **Its state** is the state directory's
   `hosts/<machine ID>-<host name>/`, the host's own where a cluster's
   nodes share a home, so that no node takes another's live workers for
@@ -5126,7 +5171,12 @@ A format 1 `ssh:` makes a group of one member of the `ssh` backend, and a
 configured group can name hosts too. The coordinator connects to a host
 as the user's `ssh` would ([Connections](#connections)), and runs the
 local backend there through `meridian host`
-([Backends and isolation](#backends-and-isolation)). Besides those:
+([Backends and isolation](#backends-and-isolation)), through which it
+can drive a cluster's login node's scheduler too, over the same
+connections, for a `slurm` member that names one, with a snapshot of
+the jobs it watches there, which one `status` session refreshes; that
+isn't used yet.
+Besides those:
 
 - **The binary on the host.** A host of the coordinator's system and
   architecture runs the coordinator's own binary. It is copied over the
@@ -5350,10 +5400,13 @@ A member of the `slurm` backend is a partition of a Slurm cluster, of
 release 21.08 or later, with the account, QoS and reservation to submit
 with; `pbs` isn't built yet. Today the backend runs on the cluster's
 login node: `meridian run` runs there, and runs Slurm's own commands in
-its own process. A member that names another login node (`host`), which
-a later release reaches over SSH through `meridian host`, has
-`backend_not_built`. `host` names it as `clusters.yaml` names a cluster's
-host: an alias that ssh resolves, or a host's name or address, with no
+its own process. A member that names another login node (`host`) has
+`backend_not_built`: a driver of that login node's Slurm over SSH,
+through `meridian host`, exists ([Backends and
+isolation](#backends-and-isolation)), but isn't used, as its jobs'
+workers, on the cluster's compute nodes, couldn't reach the coordinator
+through the login node yet, so Meridian never connects to it. `host`
+names it as `clusters.yaml` names a cluster's host: an alias that ssh resolves, or a host's name or address, with no
 port; a port, a user, a jump host or an IPv6 address is the alias's, in
 the user's `ssh_config`.
 
