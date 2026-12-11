@@ -3014,9 +3014,9 @@
   },
   "ssh_forwarding_refused": {
     "title": "Host que no reenvía un socket al coordinador",
-    "why": "Un worker en un host llega al coordinador por un socket Unix en el host, en el que sshd escucha para el coordinador, y que reenvía por su conexión SSH (streamlocal-forward@openssh.com, como hace ssh -R con la ruta de un socket). Un miembro slurm cuyo nodo de acceso Meridian alcanza por SSH también reenvía uno allí, al que su relay pasa las conexiones de los workers del miembro. Meridian no abre ningún puerto, en ningún lado. sshd se negó: no reenvía sockets Unix, como con AllowStreamLocalForwarding no o DisableForwarding yes en sshd_config, o no pudo escuchar en la ruta.",
+    "why": "Un worker en un host llega al coordinador por un socket Unix en el host, en el que sshd escucha para el coordinador, y que reenvía por su conexión SSH (streamlocal-forward@openssh.com, como hace ssh -R con la ruta de un socket). Un miembro slurm cuyo nodo de acceso Meridian alcanza por SSH también reenvía uno allí, al que su relay pasa las conexiones de los workers del miembro. Meridian no abre ningún puerto, en ningún lado. sshd se negó: no reenvía sockets Unix, como con AllowStreamLocalForwarding no, AllowTcpForwarding no o local, que OpenSSH aplica también a un socket reenviado desde el host, o DisableForwarding yes en sshd_config, o no pudo escuchar en la ruta.",
     "fix": [
-      "Pide a los administradores del host que permitan reenviar sockets Unix: AllowStreamLocalForwarding yes, o all, en sshd_config.",
+      "Pide a los administradores del host que permitan reenviar sockets Unix: AllowStreamLocalForwarding yes, o all, y AllowTcpForwarding yes, o remote, en sshd_config.",
       "Comprueba que ssh -R <ruta>:/dev/null <host> true puede reenviar un socket allí, desde la misma máquina y como el mismo usuario."
     ]
   },

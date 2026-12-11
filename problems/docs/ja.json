@@ -3014,9 +3014,9 @@
   },
   "ssh_forwarding_refused": {
     "title": "コーディネーターへソケットを転送しないホスト",
-    "why": "ホスト上のワーカーは、ホスト上の Unix ソケットを通じてコーディネーターに到達します。sshd がコーディネーターのためにそのソケットで待ち受け、SSH 接続で転送します (ssh -R がソケットのパスで行うのと同じ streamlocal-forward@openssh.com)。Meridian が SSH で接続するログインノードの slurm メンバーも、そこにソケットを転送し、メンバーのリレーがメンバーのワーカーの接続をそのソケットに渡します。Meridian はどちらの側でもポートを開きません。sshd は拒否しました。sshd_config の AllowStreamLocalForwarding no や DisableForwarding yes のように Unix ソケットを転送しないか、そのパスで待ち受けられませんでした。",
+    "why": "ホスト上のワーカーは、ホスト上の Unix ソケットを通じてコーディネーターに到達します。sshd がコーディネーターのためにそのソケットで待ち受け、SSH 接続で転送します (ssh -R がソケットのパスで行うのと同じ streamlocal-forward@openssh.com)。Meridian が SSH で接続するログインノードの slurm メンバーも、そこにソケットを転送し、メンバーのリレーがメンバーのワーカーの接続をそのソケットに渡します。Meridian はどちらの側でもポートを開きません。sshd は拒否しました。sshd_config の AllowStreamLocalForwarding no、AllowTcpForwarding no か local（OpenSSH はホストから転送するソケットにもこれを適用します）、DisableForwarding yes のように Unix ソケットを転送しないか、そのパスで待ち受けられませんでした。",
     "fix": [
-      "ホストの管理者に、Unix ソケットの転送を許可するよう依頼してください。sshd_config の AllowStreamLocalForwarding yes または all です。",
+      "ホストの管理者に、Unix ソケットの転送を許可するよう依頼してください。sshd_config の AllowStreamLocalForwarding yes または all と、AllowTcpForwarding yes または remote です。",
       "同じマシンから同じユーザーで ssh -R <path>:/dev/null <host> true を実行し、そこにソケットを転送できるか確かめてください。"
     ]
   },

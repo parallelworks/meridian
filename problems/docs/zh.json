@@ -3014,9 +3014,9 @@
   },
   "ssh_forwarding_refused": {
     "title": "不向协调器转发套接字的主机",
-    "why": "主机上的工作进程通过主机上的一个 Unix 套接字连到协调器：sshd 为协调器在该套接字上监听，并通过它的 SSH 连接转发（streamlocal-forward@openssh.com，就像 ssh -R 对套接字路径所做的那样）。Meridian 通过 SSH 连接其登录节点的 slurm 成员也会在那里转发一个套接字，其中继会把该成员工作进程的连接传给它。Meridian 在任何一端都不开放端口。sshd 拒绝了：它不转发 Unix 套接字，例如 sshd_config 中设置了 AllowStreamLocalForwarding no 或 DisableForwarding yes；或者它无法在该路径上监听。",
+    "why": "主机上的工作进程通过主机上的一个 Unix 套接字连到协调器：sshd 为协调器在该套接字上监听，并通过它的 SSH 连接转发（streamlocal-forward@openssh.com，就像 ssh -R 对套接字路径所做的那样）。Meridian 通过 SSH 连接其登录节点的 slurm 成员也会在那里转发一个套接字，其中继会把该成员工作进程的连接传给它。Meridian 在任何一端都不开放端口。sshd 拒绝了：它不转发 Unix 套接字，例如 sshd_config 中设置了 AllowStreamLocalForwarding no、AllowTcpForwarding no 或 local（OpenSSH 对从主机转发的套接字也适用此项），或 DisableForwarding yes；或者它无法在该路径上监听。",
     "fix": [
-      "请主机的管理员允许转发 Unix 套接字：在 sshd_config 中设置 AllowStreamLocalForwarding yes 或 all。",
+      "请主机的管理员允许转发 Unix 套接字：在 sshd_config 中设置 AllowStreamLocalForwarding yes 或 all，以及 AllowTcpForwarding yes 或 remote。",
       "在同一台机器上以同一用户运行 ssh -R <path>:/dev/null <host> true，确认能把套接字转发到那里。"
     ]
   },
