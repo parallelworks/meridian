@@ -3,6 +3,7 @@ package batch
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sync"
 	"time"
@@ -75,33 +77,61 @@ type nopCloser struct{}
 
 func (nopCloser) Close() error { return nil }
 
-// Forward listens for m's workers on this machine's private addresses
-// (addresses), each at the same port where it can: one of the member's
-// relay ports, or else of the scheduler's port range, or else any; and
-// writes them to m's address file, and again every timing.touch while it
-// listens, so that meridian batch can tell a listener that is up. Closing
-// the listener stops it, and removes the file if it is still the
-// listener's own. What the scheduler said of its controllers and its
-// ports is kept (listenFacts), so that a process that takes the listener
-// over while the scheduler doesn't answer, as meridian resume can, still
-// listens.
+// Forward listens for m's workers on this machine, under m's key, as
+// Listen does.
 func (d *Driver) Forward(ctx context.Context, m *backend.Member) (net.Listener, error) {
-	d.init()
-	s, err := d.settings(m)
-	if err != nil {
-		return nil, err
-	}
 	key, err := d.MemberKey(m)
 	if err != nil {
 		return nil, err
 	}
+	l, _, err := d.Listen(ctx, m, key)
+	return l, err
+}
+
+// memberKeyPattern is a member's key, as a Driver's MemberKey gives it,
+// and the ssh backend's Batch gives one of another login node's: batch-
+// and the hex of a keyed hash's 128 bits.
+var memberKeyPattern = regexp.MustCompile(`^batch-[0-9a-f]{32}$`)
+
+// ValidMemberKey reports whether key is a member's key, as MemberKey
+// gives it, which names an address file in RelaysDir, and the server's
+// name its workers' TLS asks for (RelayName).
+func ValidMemberKey(key string) bool { return memberKeyPattern.MatchString(key) }
+
+// RelayName is the server's name that the TLS of the workers of the
+// members whose key is key asks for, which nothing resolves (RFC 6761):
+// a relay tells its workers' connections from others by it.
+func RelayName(key string) string { return key + ".meridian.invalid" }
+
+// Listen listens for m's workers, the members' whose key is key, on this
+// machine's private addresses (addresses), each at the same port where it
+// can: one of the member's relay ports, or else of the scheduler's port
+// range, or else any; and writes them to the key's address file, and
+// again every timing.touch while it listens, so that meridian batch can
+// tell a listener that is up; and returns the listener, and its
+// addresses. Closing the listener stops it, and removes the file if it is
+// still the listener's own. What the scheduler said of its controllers
+// and its ports is kept (listenFacts), so that a process that takes the
+// listener over while the scheduler doesn't answer, as meridian resume
+// can, still listens. The coordinator's own Driver listens so for its
+// own login node (Forward), and meridian host relay for a coordinator
+// elsewhere, under the key that coordinator gives it.
+func (d *Driver) Listen(ctx context.Context, m *backend.Member, key string) (net.Listener, []string, error) {
+	d.init()
+	if !ValidMemberKey(key) {
+		return nil, nil, fmt.Errorf("batch: %q isn't a member's key", key)
+	}
+	s, err := d.settings(m)
+	if err != nil {
+		return nil, nil, err
+	}
 	info, err := d.listenFacts(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	addrs, err := d.addresses(ctx, m, s, info)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	first, last := s.Relay.FirstPort, s.Relay.LastPort
 	if first == 0 {
@@ -109,33 +139,31 @@ func (d *Driver) Forward(ctx context.Context, m *backend.Member) (net.Listener, 
 	}
 	ls, err := listenAll(ctx, addrs, first, last)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	file := d.addressFile(key)
 	if err := ensureDir(filepath.Dir(file)); err != nil {
 		closeAll(ls)
-		return nil, err
+		return nil, nil, err
 	}
 	nonce := make([]byte, 16)
 	_, _ = rand.Read(nonce)
-	// The name a worker's TLS asks for, which nothing resolves (RFC 6761):
-	// a relay tells its workers' connections from others by it.
 	l := &addressListener{
 		ls: ls, file: file, conns: make(chan net.Conn), done: make(chan struct{}),
-		f: workerapi.AddressFile{Name: key + ".meridian.invalid", Nonce: hex.EncodeToString(nonce)},
+		f: workerapi.AddressFile{Name: RelayName(key), Nonce: hex.EncodeToString(nonce)},
 	}
 	for _, x := range ls {
 		l.f.Addresses = append(l.f.Addresses, x.Addr().String())
 	}
 	if err := l.write(); err != nil {
 		closeAll(ls)
-		return nil, err
+		return nil, nil, err
 	}
 	for _, x := range ls {
 		go l.accept(x)
 	}
 	l.touching.Go(func() { l.touch(d.timing.touch) })
-	return l, nil
+	return l, slices.Clone(l.f.Addresses), nil
 }
 
 // addressFile is the address file of the listener of the members whose
@@ -149,15 +177,25 @@ func (d *Driver) addressFile(key string) string {
 // name, which no member's key is, and a keyed hash of its config and this
 // machine's name and ID (machineid), which it knows without asking the
 // controller, so that the login nodes of two clusters that share a home
-// keep their own, even ones of the same name.
+// keep their own, even ones of the same name. A Driver without a key, as
+// meridian host's, which a relay listens with, names it by their SHA-256
+// hash: the file is in a directory only the user can open, and says what
+// it names in the clear anyway.
 func (d *Driver) factsFile() (string, error) {
 	host, _ := os.Hostname()
 	// An ID that can't be read is left out, as one that isn't there is:
 	// the name still keeps most apart.
 	id, _ := machineid.Of(machineid.Files)
-	h, err := d.hash("facts\x00" + d.Scheduler.Config() + "\x00" + host + "\x00" + id)
-	if err != nil {
-		return "", err
+	what := "facts\x00" + d.Scheduler.Config() + "\x00" + host + "\x00" + id
+	var h string
+	if d.Key == nil {
+		sum := sha256.Sum256([]byte(what))
+		h = hex.EncodeToString(sum[:16])
+	} else {
+		var err error
+		if h, err = d.hash(what); err != nil {
+			return "", err
+		}
 	}
 	return filepath.Join(d.Dir, RelaysDir, d.Scheduler.Name()+"-"+h+".json"), nil
 }
