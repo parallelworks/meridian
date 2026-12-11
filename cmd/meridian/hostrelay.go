@@ -26,9 +26,11 @@ import (
 // SIGHUP, which a session that ends can send, or the socket doesn't
 // answer. Then it removes the address file, if it is still its own, and
 // returns what it ends with: nothing, where its input ended, or else why.
-// The socket must be the members' own, as the coordinator names it, in a
-// directory only the user can open, so that no other user can have put
-// one there for it to pass the members' connections on to.
+// The socket must be the members' own, as the coordinator names it, in
+// the host's sockets directory, as hello says it, which only the user can
+// open, so that no other user can have put one there for it to pass the
+// members' connections on to: its path as it is, which the relay dials,
+// with nothing that would lead elsewhere, as a .. through a link.
 func (h *hostOp) relay(ctx context.Context, req *hostproto.Request) hostproto.Message {
 	r := req.Relay
 	switch {
@@ -36,11 +38,20 @@ func (h *hostOp) relay(ctx context.Context, req *hostproto.Request) hostproto.Me
 		return hostproto.Message{Error: "host: a relay without its socket and key"}
 	case !batch.ValidMemberKey(r.Key):
 		return hostproto.Message{Error: "host: a relay of a key that isn't a member's"}
-	case !filepath.IsAbs(r.Socket) || filepath.Base(r.Socket) != strings.TrimPrefix(r.Key, "batch-")+".sock":
-		return hostproto.Message{Error: "host: a relay to a socket that isn't its members'"}
 	}
-	if err := safepath.CheckDir(filepath.Dir(r.Socket), safepath.Private); err != nil {
-		return failed(hostDirUnusable(filepath.Dir(r.Socket), err))
+	paths, _, _, err := h.paths(ctx)
+	if err != nil {
+		return failed(err)
+	}
+	sockets, err := h.sockets(ctx, paths.State)
+	if err != nil {
+		return failed(err)
+	}
+	if r.Socket != filepath.Join(sockets, strings.TrimPrefix(r.Key, "batch-")+".sock") {
+		return hostproto.Message{Error: "host: a relay to a socket that isn't its members' in the sockets directory"}
+	}
+	if err := safepath.CheckDir(sockets, safepath.Private); err != nil {
+		return failed(hostDirUnusable(sockets, err))
 	}
 	d, err := h.hostScheduler("")
 	if err != nil {

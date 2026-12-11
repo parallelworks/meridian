@@ -8,24 +8,57 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"os"
 	"sync"
 	"syscall"
 	"time"
 )
 
-// MaxRelayed is the most connections a Relayer passes on at once: a worker
-// holds a few, so it is many workers' worth, and it bounds what a program
-// that connects to the relay's port, as any user of the login node can,
-// costs the coordinator, which each connection reaches over the SSH
-// connection as a channel of its own.
+// MaxRelayed is the most connections a Relayer passes on at once, once
+// their ClientHellos have named the members' server: a worker holds a
+// few, so it is many workers' worth, and it bounds the channels the
+// coordinator's SSH connection carries for the relay. One past it is
+// closed once its ClientHello is read.
 const MaxRelayed = 512
 
+// MaxWaiting is the most connections a Relayer holds at once that haven't
+// sent their ClientHello yet. Past it, the one that has waited longest is
+// closed, once it has waited waitingGrace, to make room for the next,
+// rather than the next refused (waitingSet): any user of the login node
+// can connect to the relay's port, and connections that send nothing
+// must not keep a worker out for longer than that.
+const MaxWaiting = 512
+
 // What a Relayer reads of a connection before it passes it on: its TLS
-// ClientHello, at most maxHello bytes of it, within helloWait.
+// ClientHello, at most maxHello bytes of it, within helloWait, which a
+// worker sends as soon as it has connected, from a node of the cluster's
+// own network: so a few seconds are a slow network's worth, and each
+// connection that sends nothing holds its place among the waiting no
+// longer.
 const (
 	maxHello  = 16 << 10
-	helloWait = 10 * time.Second
+	helloWait = 3 * time.Second
 )
+
+// waitingGrace is how long a connection that hasn't sent its ClientHello
+// keeps its place among the waiting once they are MaxWaiting: time
+// enough for a worker that has just connected to send it, as the
+// coordinator's own listener gives a connection to send its request
+// (workerapisrv's connSet).
+const waitingGrace = time.Second
+
+// endWait is how long a relayed connection's other direction may go on
+// once one has ended, as the coordinator closing an idle connection, or
+// a worker closing its own: a worker closes its side as soon as it reads
+// the end of the coordinator's, so only a client that doesn't, as one
+// that holds a place, waits this long, and then both are closed. No bound
+// is set on a connection both of whose directions go on, which a worker's
+// long poll of the coordinator holds idle for as long as it waits.
+const endWait = 5 * time.Second
+
+// socketCheck is how often a Relayer checks that the socket at its path
+// is still the one it started with.
+const socketCheck = 5 * time.Second
 
 // A Relayer passes the connections that a member's listener accepts on a
 // login node (Driver.Listen) on to the coordinator, on another machine,
@@ -44,35 +77,56 @@ type Relayer struct {
 	// forwards.
 	Socket string
 	// Max is the most connections it passes on at once: MaxRelayed for
-	// 0. One past it is closed as it is accepted.
-	Max int
+	// 0; and MaxWaiting the most it holds that haven't sent their
+	// ClientHello yet: MaxWaiting for 0.
+	Max, MaxWaiting int
+
+	// grace, endWait and check are waitingGrace, endWait and socketCheck,
+	// for 0, which a test shortens.
+	grace, endWait, check time.Duration
 }
 
 // ErrCoordinatorGone is Serve's error once the socket it passes
 // connections on to doesn't answer, as one whose forwarding has ended
-// that sshd left, or one that has gone.
+// that sshd left, or one that has gone, or another has taken the place
+// of.
 var ErrCoordinatorGone = errors.New("batch: the coordinator's socket doesn't answer")
 
 // Serve passes on the connections l accepts, as the Relayer says, until ctx
-// is done, l fails, or the socket doesn't answer as a connection is
-// passed on (ErrCoordinatorGone), and returns why; it closes l, and every
-// connection it passed on, as it returns. It notices that the socket
-// doesn't answer only as it dials it, since a dial that would only look
-// would reach the coordinator as a connection of its own: a relay whose
-// coordinator has gone, and whose session hasn't, holds its port, and
-// passes nothing on, until a worker connects, or its session ends.
+// is done, l fails, or the socket doesn't answer (ErrCoordinatorGone), and
+// returns why; it closes l, and every connection it holds, as it returns.
+// It finds that the socket doesn't answer as it dials it, and, every
+// socketCheck, once the socket at its path isn't the one it started with,
+// as when the coordinator forwarded the members' socket again, which
+// removes the one there first: then another relay passes the members'
+// connections on, and this one ends rather than write over its address
+// file. It doesn't look at the socket otherwise, since a dial that would
+// only look would reach the coordinator as a connection of its own: a
+// relay whose coordinator has gone, and whose session and socket haven't,
+// holds its port, and passes nothing on, until a worker connects, or its
+// session ends.
 func (r *Relayer) Serve(ctx context.Context, l net.Listener) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	stop := context.AfterFunc(ctx, func() { _ = l.Close() })
 	defer stop()
-	most := r.Max
-	if most <= 0 {
-		most = MaxRelayed
+	started, err := os.Lstat(r.Socket)
+	if err != nil {
+		_ = l.Close()
+		return fmt.Errorf("%w: %w", ErrCoordinatorGone, err)
 	}
-	slots := make(chan struct{}, most)
+	waiting := newWaitingSet(or(r.MaxWaiting, MaxWaiting), orTime(r.grace, waitingGrace))
+	stopWaiting := context.AfterFunc(ctx, waiting.close)
+	defer stopWaiting()
+	slots := make(chan struct{}, or(r.Max, MaxRelayed))
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	defer waiting.close()
+	wg.Go(func() {
+		if err := r.watchSocket(ctx, started); err != nil {
+			cancel(err)
+		}
+	})
 	for {
 		c, err := l.Accept()
 		if err != nil {
@@ -80,34 +134,77 @@ func (r *Relayer) Serve(ctx context.Context, l net.Listener) error {
 			cancel(err)
 			return context.Cause(ctx)
 		}
-		select {
-		case slots <- struct{}{}:
-		default:
+		if !waiting.add(c) {
 			_ = c.Close()
 			continue
 		}
 		wg.Go(func() {
-			defer func() { <-slots }()
-			if err := r.pass(ctx, c); err != nil {
+			if err := r.pass(ctx, c, waiting, slots); err != nil {
 				cancel(err)
 			}
 		})
 	}
 }
 
-// pass passes c on, once its ClientHello names the Relayer's server, to the
-// socket, with what was read of it, and copies what either sends to the
-// other, until both have ended, or ctx is done. It returns
+// or is n, or else otherwise for 0 or less.
+func or(n, otherwise int) int {
+	if n <= 0 {
+		return otherwise
+	}
+	return n
+}
+
+// orTime is d, or else otherwise for 0 or less.
+func orTime(d, otherwise time.Duration) time.Duration {
+	if d <= 0 {
+		return otherwise
+	}
+	return d
+}
+
+// watchSocket returns ErrCoordinatorGone once the socket at the Relayer's
+// path isn't started, the one it started with, as it finds every check,
+// or nil once ctx is done.
+func (r *Relayer) watchSocket(ctx context.Context, started fs.FileInfo) error {
+	t := time.NewTicker(orTime(r.check, socketCheck))
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+		now, err := os.Lstat(r.Socket)
+		switch {
+		case err != nil && errors.Is(err, fs.ErrNotExist):
+			return fmt.Errorf("%w: %w", ErrCoordinatorGone, err)
+		case err == nil && !os.SameFile(started, now):
+			return fmt.Errorf("%w: another socket is at %s", ErrCoordinatorGone, r.Socket)
+		}
+	}
+}
+
+// pass passes c on, once its ClientHello names the Relayer's server, and
+// there is a slot for it, to the socket, with what was read of it, and
+// copies what either sends to the other, until both have ended, or ctx is
+// done. c is among the waiting until its ClientHello is read. It returns
 // ErrCoordinatorGone where the socket doesn't answer, and otherwise nil:
 // what goes wrong with one connection is its own.
-func (r *Relayer) pass(ctx context.Context, c net.Conn) error {
+func (r *Relayer) pass(ctx context.Context, c net.Conn, waiting *waitingSet, slots chan struct{}) error {
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
 	hello, name := readHello(ctx, c)
+	waiting.remove(c)
 	if hello == nil || name != r.Name {
 		return nil
 	}
+	select {
+	case slots <- struct{}{}:
+	default:
+		return nil
+	}
+	defer func() { <-slots }()
 	var d net.Dialer
 	up, err := d.DialContext(ctx, "unix", r.Socket)
 	if err != nil {
@@ -122,16 +219,23 @@ func (r *Relayer) pass(ctx context.Context, c net.Conn) error {
 	if _, err := up.Write(hello); err != nil {
 		return nil
 	}
+	ended := make(chan struct{}, 2)
 	var wg sync.WaitGroup
-	wg.Go(func() { copyHalf(up, c) })
-	copyHalf(c, up)
+	wg.Go(func() { copyHalf(up, c); ended <- struct{}{} })
+	wg.Go(func() { copyHalf(c, up); ended <- struct{}{} })
+	// Once one direction has ended, the other has endWait to.
+	<-ended
+	deadline := time.Now().Add(orTime(r.endWait, endWait))
+	_ = c.SetDeadline(deadline)
+	_ = up.SetDeadline(deadline)
 	wg.Wait()
 	return nil
 }
 
 // copyHalf copies what from sends to to, until it ends, and then ends
 // what to is sent, as it ended: a half-close, which a worker's connection
-// and the coordinator's both take.
+// and the coordinator's both take; or, where it fails, as at its
+// deadline, closes both.
 func copyHalf(to, from net.Conn) {
 	_, err := io.Copy(to, from)
 	if hc, ok := to.(interface{ CloseWrite() error }); ok && err == nil {
@@ -140,6 +244,91 @@ func copyHalf(to, from net.Conn) {
 	}
 	_ = to.Close()
 	_ = from.Close()
+}
+
+// A waitingSet holds the connections a Relayer has accepted that haven't
+// sent their ClientHello yet, at most max at once, each with when it was
+// accepted. Past max, a new connection closes the one that has waited
+// longest, once it has waited grace, rather than wait for one to send its
+// ClientHello, or be refused, so that connections that send nothing can
+// keep a worker out for grace at most; until one has waited that long, the
+// new one waits. It keeps the contract of the coordinator's own listener's
+// set of connections (workerapisrv's connSet), whose connections wait in
+// turn for each request of theirs, as the HTTP server says, and so can't
+// be shared with it without a package of its own for one rule of a few
+// lines; it is written again here.
+type waitingSet struct {
+	max    int
+	grace  time.Duration
+	mu     sync.Mutex
+	room   *sync.Cond
+	held   map[net.Conn]time.Time
+	closed bool
+}
+
+func newWaitingSet(most int, grace time.Duration) *waitingSet {
+	w := &waitingSet{max: most, grace: grace, held: map[net.Conn]time.Time{}}
+	w.room = sync.NewCond(&w.mu)
+	return w
+}
+
+// add adds c, once there is room for it, and reports whether it did: not
+// once the set is closed.
+func (w *waitingSet) add(c net.Conn) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for !w.closed {
+		if len(w.held) < w.max {
+			w.held[c] = time.Now()
+			return true
+		}
+		var oldest net.Conn
+		for held, since := range w.held {
+			if oldest == nil || since.Before(w.held[oldest]) {
+				oldest = held
+			}
+		}
+		if wait := w.grace - time.Since(w.held[oldest]); wait > 0 {
+			// Woken once the one that has waited longest has waited grace,
+			// unless one leaves first.
+			t := time.AfterFunc(wait, w.wake)
+			w.room.Wait()
+			t.Stop()
+			continue
+		}
+		delete(w.held, oldest)
+		// Closed outside the lock: its reader removes it, which takes it.
+		w.mu.Unlock()
+		_ = oldest.Close()
+		w.mu.Lock()
+	}
+	return false
+}
+
+// remove removes c, once its ClientHello is read, or it has failed to
+// send one.
+func (w *waitingSet) remove(c net.Conn) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, ok := w.held[c]; ok {
+		delete(w.held, c)
+		w.room.Broadcast()
+	}
+}
+
+// wake wakes an add that waits.
+func (w *waitingSet) wake() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.room.Broadcast()
+}
+
+// close ends an add that waits, and every add after: the Relayer stops.
+func (w *waitingSet) close() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.closed = true
+	w.room.Broadcast()
 }
 
 // readHello reads c's TLS ClientHello, within helloWait, or until ctx is done, and returns what

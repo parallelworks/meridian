@@ -45,6 +45,11 @@ type AddressFile struct {
 	// be; "" for none. Only a writer checks it: a worker doesn't use it,
 	// and refuses no file for it, as one a later writer writes otherwise.
 	Nonce string `json:"nonce,omitzero"`
+	// Started is when its writer started to listen, in Unix nanoseconds,
+	// or 0 for a writer that doesn't say: of two writers of the same file
+	// that listen at once, the one that started later holds it. Only a
+	// writer reads it, as Nonce.
+	Started int64 `json:"started,omitzero"`
 }
 
 // MaxAddressFile is the most bytes of an address file a reader reads, and

@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"math/big"
@@ -16,6 +17,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,16 +27,19 @@ import (
 
 // A relayRig is a member's listener, under a key, as meridian host relay
 // listens with, and a coordinator: a TLS server on a Unix socket, as the
-// one an SSH connection forwards, which says each connection's first line
-// back, and counts the connections it accepts.
+// one an SSH connection forwards, which says back each line a connection
+// sends, until it ends, or, where hangUp is set, the first alone, and
+// then closes the connection; and counts the connections it accepts.
 type relayRig struct {
 	key, socket string
 	file        string
 	l           net.Listener
 	addresses   []string
 	accepted    atomic.Int32
+	hangUp      atomic.Bool
 	coordinator net.Listener
 	cert        *x509.Certificate
+	tls         *tls.Config
 }
 
 // newRelayRig starts a relayRig on this machine's private address.
@@ -58,32 +63,46 @@ func newRelayRig(t *testing.T) *relayRig {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	r.socket = filepath.Join(dir, "c.sock")
 	cert, leaf := testCert(t)
-	r.cert = leaf
-	r.coordinator, err = (&net.ListenConfig{}).Listen(t.Context(), "unix", r.socket)
+	r.cert, r.tls = leaf, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}
+	r.listenCoordinator(t)
+	return r
+}
+
+// listenCoordinator has the rig's coordinator listen on a new socket at
+// the rig's path, as a coordinator that forwards the members' socket
+// again does, once the one there is removed.
+func (r *relayRig) listenCoordinator(t *testing.T) {
+	t.Helper()
+	_ = os.Remove(r.socket)
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", r.socket)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = r.coordinator.Close() })
+	r.coordinator = ln
+	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
 		for {
-			c, err := r.coordinator.Accept()
+			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
 			r.accepted.Add(1)
 			go func() {
 				defer c.Close()
-				tc := tls.Server(c, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}})
+				tc := tls.Server(c, r.tls)
 				buf := make([]byte, 64)
-				n, err := tc.Read(buf)
-				if err != nil {
-					return
+				for {
+					n, err := tc.Read(buf)
+					if err != nil {
+						return
+					}
+					if _, err := tc.Write(buf[:n]); err != nil || r.hangUp.Load() {
+						return
+					}
 				}
-				_, _ = tc.Write(buf[:n])
 			}()
 		}
 	}()
-	return r
 }
 
 // testCert returns a self-signed certificate of a new ECDSA P-256 key.
@@ -105,37 +124,69 @@ func testCert(t *testing.T) (tls.Certificate, *x509.Certificate) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: k, Leaf: leaf}, leaf
 }
 
-// serve serves the rig's listener with a Relayer of at most most
-// connections, and returns what Serve returned once it has, on a channel.
-func (r *relayRig) serve(ctx context.Context, most int) <-chan error {
+// serve serves the rig's listener with re, and returns what Serve returned
+// once it has, on a channel.
+func (r *relayRig) serve(ctx context.Context, re *Relayer) <-chan error {
+	re.Name, re.Socket = RelayName(r.key), r.socket
 	done := make(chan error, 1)
-	go func() {
-		done <- (&Relayer{Name: RelayName(r.key), Socket: r.socket, Max: most}).Serve(ctx, r.l)
-	}()
+	go func() { done <- re.Serve(ctx, r.l) }()
 	return done
 }
 
-// dial connects to the relay over TLS, asking for name, and returns what
-// the coordinator says back of a line, or an error.
-func (r *relayRig) dial(t *testing.T, name string) (string, error) {
+// connect connects to the relay over TLS, asking for name, as a worker
+// does, and returns the connection, once it has checked it reached the
+// coordinator, whose key it checks, and which said back a line.
+func (r *relayRig) connect(t *testing.T, name string) (*tls.Conn, error) {
 	t.Helper()
 	d := &tls.Dialer{Config: &tls.Config{MinVersion: tls.VersionTLS13, ServerName: name, InsecureSkipVerify: true}} //nolint:gosec // the coordinator's key is checked below
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	c, err := d.DialContext(ctx, "tcp", r.addresses[0])
+	nc, err := d.DialContext(ctx, "tcp", r.addresses[0])
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	defer c.Close()
-	if !c.(*tls.Conn).ConnectionState().PeerCertificates[0].Equal(r.cert) {
-		return "", errors.New("another key")
+	c := nc.(*tls.Conn)
+	if !c.ConnectionState().PeerCertificates[0].Equal(r.cert) {
+		c.Close()
+		return nil, errors.New("another key")
 	}
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 	if _, err := io.WriteString(c, "hello\n"); err != nil {
-		return "", err
+		c.Close()
+		return nil, err
 	}
 	buf := make([]byte, 64)
 	n, err := c.Read(buf)
-	return string(buf[:n]), err
+	if err != nil || string(buf[:n]) != "hello\n" {
+		c.Close()
+		return nil, fmt.Errorf("the coordinator said %q, %w", buf[:n], err)
+	}
+	_ = c.SetDeadline(time.Time{})
+	return c, nil
+}
+
+// dial is connect, of a connection it closes once the coordinator has
+// said back its line, which it returns.
+func (r *relayRig) dial(t *testing.T, name string) (string, error) {
+	t.Helper()
+	c, err := r.connect(t, name)
+	if err != nil {
+		return "", err
+	}
+	c.Close()
+	return "hello\n", nil
+}
+
+// idle connects to the relay, and sends nothing, as a program that holds
+// a place does.
+func (r *relayRig) idle(t *testing.T) net.Conn {
+	t.Helper()
+	c, err := net.Dial("tcp", r.addresses[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
 }
 
 // TestRelay checks a relay: a connection whose TLS asks for the members'
@@ -150,7 +201,7 @@ func TestRelay(t *testing.T) {
 		t.Fatalf("the address file of the key's listener says %+v, %v", af, err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	done := r.serve(ctx, 0)
+	done := r.serve(ctx, &Relayer{})
 	if said, err := r.dial(t, RelayName(r.key)); err != nil || said != "hello\n" {
 		t.Fatalf("through the relay: %q, %v", said, err)
 	}
@@ -188,41 +239,124 @@ func TestRelay(t *testing.T) {
 }
 
 // TestRelayCap checks that a relay passes on at most its most connections
-// at once: one more is closed as it is accepted, and once one of those it
-// holds ends, the next passes.
+// at once, of those whose ClientHellos name the members' server: one more
+// is closed once its ClientHello is read; connections that send nothing
+// take none of those places; and once one it passes on ends, the next
+// passes.
 func TestRelayCap(t *testing.T) {
 	t.Parallel()
 	r := newRelayRig(t)
-	r.serve(t.Context(), 2)
-	var held []net.Conn
+	r.serve(t.Context(), &Relayer{Max: 2})
+	for range 4 {
+		r.idle(t)
+	}
+	var held []*tls.Conn
 	for range 2 {
-		c, err := net.Dial("tcp", r.addresses[0])
+		c, err := r.connect(t, RelayName(r.key))
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer c.Close()
 		held = append(held, c)
 	}
-	// The relay holds both, waiting for their ClientHellos: the next is
-	// closed at once, well before a ClientHello's wait.
-	waitFor(t, func() bool {
-		c, err := net.Dial("tcp", r.addresses[0])
-		if err != nil {
-			return false
-		}
-		defer c.Close()
-		_ = c.SetReadDeadline(time.Now().Add(time.Second))
-		_, err = c.Read(make([]byte, 1))
-		return errors.Is(err, io.EOF)
-	})
 	if _, err := r.dial(t, RelayName(r.key)); err == nil {
 		t.Error("a connection past the most passed")
 	}
 	held[0].Close()
 	waitFor(t, func() bool {
-		said, err := r.dial(t, RelayName(r.key))
-		return err == nil && said == "hello\n"
+		_, err := r.dial(t, RelayName(r.key))
+		return err == nil
 	})
+}
+
+// TestRelayWaiting checks that connections that send nothing can't keep a
+// worker out: of twice as many as the relay holds while they wait for
+// their ClientHellos, each opened again as it is closed, the relay closes
+// the one that has waited longest once it has waited its grace, and a
+// worker's connection, which sends its ClientHello at once, passes within
+// it.
+func TestRelayWaiting(t *testing.T) {
+	t.Parallel()
+	r := newRelayRig(t)
+	const most = 4
+	r.serve(t.Context(), &Relayer{MaxWaiting: most, grace: 200 * time.Millisecond})
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer stop()
+	for range 2 * most {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				c, err := (&net.Dialer{}).DialContext(ctx, "tcp", r.addresses[0])
+				if err != nil {
+					continue
+				}
+				// Held until the relay closes it, or the test ends.
+				stopRead := context.AfterFunc(ctx, func() { _ = c.Close() })
+				_, _ = c.Read(make([]byte, 1))
+				stopRead()
+				_ = c.Close()
+			}
+		})
+	}
+	// The holders fill the relay's places first.
+	time.Sleep(100 * time.Millisecond) //nolint:forbidigo // the holders' connections being accepted, which nothing signals
+	for range 5 {
+		start := time.Now()
+		if _, err := r.dial(t, RelayName(r.key)); err != nil {
+			t.Fatalf("a worker's connection among connections that send nothing: %v", err)
+		}
+		if took := time.Since(start); took > 2*time.Second {
+			t.Errorf("a worker's connection passed after %v", took)
+		}
+	}
+}
+
+// TestRelayEnded checks that a connection the relay passes on, whose
+// coordinator's side has ended, gives up its place soon, though its
+// client sends nothing more and holds it open, so that clients that hold
+// such connections can't keep the members' workers out.
+func TestRelayEnded(t *testing.T) {
+	t.Parallel()
+	r := newRelayRig(t)
+	r.hangUp.Store(true)
+	r.serve(t.Context(), &Relayer{Max: 1, endWait: 200 * time.Millisecond})
+	held, err := r.connect(t, RelayName(r.key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	waitFor(t, func() bool {
+		_, err := r.dial(t, RelayName(r.key))
+		return err == nil
+	})
+}
+
+// TestRelaySocketReplaced checks that a relay ends once another socket
+// has taken the place of the one it passes connections on to, as when
+// the coordinator forwards the members' socket again, saying so, and
+// removes its address file.
+func TestRelaySocketReplaced(t *testing.T) {
+	t.Parallel()
+	r := newRelayRig(t)
+	done := r.serve(t.Context(), &Relayer{check: 20 * time.Millisecond})
+	if _, err := r.dial(t, RelayName(r.key)); err != nil {
+		t.Fatal(err)
+	}
+	_ = r.coordinator.Close()
+	r.listenCoordinator(t)
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrCoordinatorGone) {
+			t.Errorf("Serve ended with %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve didn't end once another socket took the place of its own")
+	}
+	if _, err := os.Lstat(r.file); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the address file of a relay that ended: %v", err)
+	}
 }
 
 // TestRelayCoordinatorGone checks that a relay ends once the socket it
@@ -231,7 +365,7 @@ func TestRelayCap(t *testing.T) {
 func TestRelayCoordinatorGone(t *testing.T) {
 	t.Parallel()
 	r := newRelayRig(t)
-	done := r.serve(t.Context(), 0)
+	done := r.serve(t.Context(), &Relayer{})
 	_ = r.coordinator.Close()
 	_ = os.Remove(r.socket)
 	if _, err := r.dial(t, RelayName(r.key)); err == nil {

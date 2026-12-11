@@ -150,7 +150,7 @@ func (d *Driver) Listen(ctx context.Context, m *backend.Member, key string) (net
 	_, _ = rand.Read(nonce)
 	l := &addressListener{
 		ls: ls, file: file, conns: make(chan net.Conn), done: make(chan struct{}),
-		f: workerapi.AddressFile{Name: RelayName(key), Nonce: hex.EncodeToString(nonce)},
+		f: workerapi.AddressFile{Name: RelayName(key), Nonce: hex.EncodeToString(nonce), Started: time.Now().UnixNano()},
 	}
 	for _, x := range ls {
 		l.f.Addresses = append(l.f.Addresses, x.Addr().String())
@@ -520,15 +520,19 @@ func (l *addressListener) accept(x net.Listener) {
 }
 
 // touch writes the address file again every period, until the listener
-// closes, and its directory where it is gone: a write that fails is tried
-// again at the next. A file another listener wrote since, it leaves be,
-// and writes no more. Its read and its write aren't one step: another
-// listener's file written between them is written over. That is safe only
-// because one listener of a key listens at a time, as the store's lease on
-// the member's endpoint, an flock locally, holds while its holder lives; a
-// store whose leases can lapse while their holder lives would need the
-// file's writers to hold a lock of their own around both, or to write
-// only where a rename can't replace another's.
+// closes, and its directory where they are gone: a write that fails is
+// tried again at the next. A file another listener of the key wrote, it
+// writes over only where that listener started before this one, or where
+// it is stale, not written for staleTouches periods, as one whose writer
+// was killed; a newer listener's, it leaves be, and looks again at the
+// next period, in case that one goes. So of two that listen at once, as
+// two relays of a key can, an old one whose session hasn't ended yet, and
+// the one the coordinator started after it, the newer holds the file, and
+// the older writes it no more, rather than each writing over the other's
+// for as long as both live; and a write of the older one's that lands
+// just after the newer one's is written over at the newer one's next.
+// Locally one listener of a key listens at a time, as the store's lease on
+// the member's endpoint, an flock, holds while its holder lives.
 func (l *addressListener) touch(period time.Duration) {
 	t := time.NewTicker(period)
 	defer t.Stop()
@@ -538,13 +542,35 @@ func (l *addressListener) touch(period time.Duration) {
 			return
 		case <-t.C:
 		}
-		if f, ok := l.read(); ok && f.Nonce != l.f.Nonce {
-			return
+		if f, ok := l.read(); ok && !l.writesOver(f, period) {
+			continue
 		}
 		if err := ensureDir(filepath.Dir(l.file)); err == nil {
 			_ = l.write()
 		}
 	}
+}
+
+// staleTouches is how many periods an address file whose writer touches
+// it every period goes unwritten before another listener of its key
+// takes it for one whose writer has gone: with the default period, the
+// three minutes meridian batch takes a file of to have its listener up.
+// It is a few seconds at least, since a file says when it was written in
+// whole seconds.
+const (
+	staleTouches = 6
+	staleLeast   = 3 * time.Second
+)
+
+// writesOver reports whether the listener writes over f, the address
+// file as it found it: its own; another's that is stale; or another's
+// whose listener started before this one, or at the same time with a
+// lesser nonce, so that of any two one wins.
+func (l *addressListener) writesOver(f *workerapi.AddressFile, period time.Duration) bool {
+	if f.Nonce == l.f.Nonce || time.Since(time.Unix(f.Updated, 0)) >= max(staleTouches*period, staleLeast) {
+		return true
+	}
+	return f.Started < l.f.Started || f.Started == l.f.Started && f.Nonce < l.f.Nonce
 }
 
 // read reads the address file, and reports whether it is one.

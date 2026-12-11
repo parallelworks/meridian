@@ -27,7 +27,6 @@ import (
 	"github.com/parallelworks/meridian/backend/hostproto"
 	"github.com/parallelworks/meridian/backend/slurm"
 	"github.com/parallelworks/meridian/internal/schedtest"
-	"github.com/parallelworks/meridian/problems"
 	"github.com/parallelworks/meridian/workerapi"
 )
 
@@ -44,17 +43,26 @@ type fakeCoordinator struct {
 	cert     *x509.Certificate
 	ln       net.Listener
 	accepted atomic.Int32
+	// open counts the connections it holds.
+	open atomic.Int32
 }
 
 // newFakeCoordinator starts a fakeCoordinator, whose socket is named for
-// the members whose key is key.
-func newFakeCoordinator(t *testing.T, key string) *fakeCoordinator {
+// the members whose key is key, in the sockets directory of meridian host
+// of the environment env, whose runtime directory it sets to one of the
+// test's.
+func newFakeCoordinator(t *testing.T, env map[string]string, key string) *fakeCoordinator {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "mrl")
+	runtimeDir, err := os.MkdirTemp("", "mrl")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	t.Cleanup(func() { _ = os.RemoveAll(runtimeDir) })
+	env["XDG_RUNTIME_DIR"] = runtimeDir
+	dir := filepath.Join(runtimeDir, "meridian")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -80,13 +88,20 @@ func newFakeCoordinator(t *testing.T, key string) *fakeCoordinator {
 				return
 			}
 			f.accepted.Add(1)
+			f.open.Add(1)
 			go func() {
+				defer f.open.Add(-1)
 				defer c.Close()
 				tc := tls.Server(c, cfg)
 				buf := make([]byte, 64)
-				n, err := tc.Read(buf)
-				if err == nil {
-					_, _ = tc.Write(buf[:n])
+				for {
+					n, err := tc.Read(buf)
+					if err != nil {
+						return
+					}
+					if _, err := tc.Write(buf[:n]); err != nil {
+						return
+					}
 				}
 			}()
 		}
@@ -99,23 +114,41 @@ func newFakeCoordinator(t *testing.T, key string) *fakeCoordinator {
 // which is one where the server's key isn't the coordinator's.
 func (f *fakeCoordinator) dial(t *testing.T, address, name string) (string, error) {
 	t.Helper()
+	c, said, err := f.connect(t, address, name)
+	if c != nil {
+		c.Close()
+	}
+	return said, err
+}
+
+// connect is dial, but returns the connection too, open, once the
+// coordinator has said back a line.
+func (f *fakeCoordinator) connect(t *testing.T, address, name string) (net.Conn, string, error) {
+	t.Helper()
 	d := &tls.Dialer{Config: &tls.Config{MinVersion: tls.VersionTLS13, ServerName: name, InsecureSkipVerify: true}} //nolint:gosec // the key is checked below
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	c, err := d.DialContext(ctx, "tcp", address)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
-	defer c.Close()
 	if !c.(*tls.Conn).ConnectionState().PeerCertificates[0].Equal(f.cert) {
-		return "", errors.New("another key")
+		c.Close()
+		return nil, "", errors.New("another key")
 	}
+	_ = c.SetDeadline(time.Now().Add(15 * time.Second))
 	if _, err := io.WriteString(c, "hello\n"); err != nil {
-		return "", err
+		c.Close()
+		return nil, "", err
 	}
 	buf := make([]byte, 64)
 	n, err := c.Read(buf)
-	return string(buf[:n]), err
+	if err != nil {
+		c.Close()
+		return nil, string(buf[:n]), err
+	}
+	_ = c.SetDeadline(time.Time{})
+	return c, string(buf[:n]), nil
 }
 
 // A hostRelay is meridian host relay, running in this process, its
@@ -187,7 +220,7 @@ func TestHostRelay(t *testing.T) {
 	parallel(t)
 	needPrivateAddress(t)
 	env, c := runEnv(t), schedtest.New(t)
-	co := newFakeCoordinator(t, relayKey)
+	co := newFakeCoordinator(t, env, relayKey)
 	h, m := startHostRelay(t, env, c, 2, hostproto.Request{Member: onLogin, Relay: &hostproto.Relay{Socket: co.socket, Key: relayKey}})
 	if m.Relay == nil || len(m.Relay.Addresses) == 0 {
 		t.Fatalf("meridian host relay said %+v", m)
@@ -217,25 +250,27 @@ func TestHostRelay(t *testing.T) {
 	if n := co.accepted.Load(); n != 1 {
 		t.Errorf("the socket was reached %d times, of one connection that asked for the members' name", n)
 	}
+	waitUntil(t, "the relay to end the connection passed", func() bool { return co.open.Load() == 0 })
 	// The most it passes on at once, a test's 2, held by connections that
-	// say nothing: one more is closed at once.
+	// passed, beside connections that say nothing, which take none of
+	// those places: one more that would pass is closed.
+	for range 4 {
+		idle, err := net.Dial("tcp", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer idle.Close()
+	}
 	for range 2 {
-		held, err := net.Dial("tcp", address)
+		held, _, err := co.connect(t, address, f.Name)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer held.Close()
 	}
-	waitUntil(t, "a connection past the most to be closed", func() bool {
-		c, err := net.Dial("tcp", address)
-		if err != nil {
-			return false
-		}
-		defer c.Close()
-		_ = c.SetReadDeadline(time.Now().Add(time.Second))
-		_, err = c.Read(make([]byte, 1))
-		return errors.Is(err, io.EOF)
-	})
+	if _, err := co.dial(t, address, f.Name); err == nil {
+		t.Error("a connection past the most passed")
+	}
 	_ = h.in.Close()
 	if code, msgs := h.ended(t); code != exitOK || len(msgs) != 3 || msgs[2].Problem != nil || msgs[2].Error != "" {
 		t.Errorf("meridian host relay ended %d, saying %+v", code, msgs)
@@ -252,7 +287,7 @@ func TestHostRelaySocketGone(t *testing.T) {
 	parallel(t)
 	needPrivateAddress(t)
 	env, c := runEnv(t), schedtest.New(t)
-	co := newFakeCoordinator(t, relayKey)
+	co := newFakeCoordinator(t, env, relayKey)
 	h, m := startHostRelay(t, env, c, 0, hostproto.Request{Member: onLogin, Relay: &hostproto.Relay{Socket: co.socket, Key: relayKey}})
 	if m.Relay == nil {
 		t.Fatalf("meridian host relay said %+v", m)
@@ -271,26 +306,36 @@ func TestHostRelaySocketGone(t *testing.T) {
 }
 
 // TestHostRelayRefused checks what meridian host relay refuses: a member
-// of the ssh backend's; a key that isn't a member's; a socket that isn't
-// the key's; and one in a directory other users can open, where one of
-// theirs could be put for the relay to pass its members' connections to.
+// of the ssh backend's; a key that isn't a member's; and a socket that
+// isn't the key's in the host's sockets directory, which only the user
+// can open, as one of another key's, one in a directory others can open,
+// where one of theirs could be put for the relay to pass its members'
+// connections on to, and a path that could lead elsewhere than it names,
+// through a .., or with a NUL.
 func TestHostRelayRefused(t *testing.T) {
 	parallel(t)
 	env, sys := runEnv(t), testHost(t)
-	co := newFakeCoordinator(t, relayKey)
+	co := newFakeCoordinator(t, env, relayKey)
+	sockets, file := filepath.Dir(co.socket), filepath.Base(co.socket)
 	open := t.TempDir()
 	if err := os.Chmod(open, 0o755); err != nil { //nolint:gosec // a directory others can open, which the relay refuses
 		t.Fatal(err)
 	}
+	if err := os.Mkdir(filepath.Join(sockets, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const elsewhere = "a socket that isn't its members' in the sockets directory"
 	for _, tc := range []struct {
 		name, want string
 		r          hostproto.Request
 	}{
 		{"an ssh member", "a scheduler's member's alone", hostproto.Request{Member: onHost, Relay: &hostproto.Relay{Socket: co.socket, Key: relayKey}}},
 		{"no relay", "without its socket and key", hostproto.Request{Member: onLogin}},
-		{"a key that isn't one", "a key that isn't a member's", hostproto.Request{Member: onLogin, Relay: &hostproto.Relay{Socket: filepath.Join(filepath.Dir(co.socket), "..", "x.sock"), Key: "batch-../x"}}},
-		{"another key's socket", "a socket that isn't its members'", hostproto.Request{Member: onLogin, Relay: &hostproto.Relay{Socket: co.socket, Key: "batch-ffffffffffffffffffffffffffffffff"}}},
-		{"a socket others could put there", string(problems.SSHHostDirUnusable.Code()), hostproto.Request{Member: onLogin, Relay: &hostproto.Relay{Socket: filepath.Join(open, filepath.Base(co.socket)), Key: relayKey}}},
+		{"a key that isn't one", "a key that isn't a member's", hostproto.Request{Member: onLogin, Relay: &hostproto.Relay{Socket: filepath.Join(sockets, "..", "x.sock"), Key: "batch-../x"}}},
+		{"another key's socket", elsewhere, hostproto.Request{Member: onLogin, Relay: &hostproto.Relay{Socket: co.socket, Key: "batch-ffffffffffffffffffffffffffffffff"}}},
+		{"a socket others could put there", elsewhere, hostproto.Request{Member: onLogin, Relay: &hostproto.Relay{Socket: filepath.Join(open, file), Key: relayKey}}},
+		{"a path through ..", elsewhere, hostproto.Request{Member: onLogin, Relay: &hostproto.Relay{Socket: sockets + "/x/../" + file, Key: relayKey}}},
+		{"a path with a NUL", elsewhere, hostproto.Request{Member: onLogin, Relay: &hostproto.Relay{Socket: co.socket + "\x00", Key: relayKey}}},
 	} {
 		m, code := hostDo(t, env, sys, hostproto.OpRelay, tc.r)
 		said := m.Error
