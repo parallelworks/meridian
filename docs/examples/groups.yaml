@@ -48,8 +48,11 @@
 #   host         the login node, over SSH, where it isn't this machine: an
 #                ssh alias, or a host's name or address, as clusters.yaml's
 #                host; a port, a user or a jump host is the alias's, in
-#                your ssh_config. Its sshd must forward Unix sockets, as
-#                it does by default.
+#                your ssh_config. Its sshd must forward Unix sockets to
+#                Meridian, as it does by default: AllowStreamLocalForwarding
+#                yes, and AllowTcpForwarding yes or remote, since OpenSSH
+#                forwards no socket from the host where it forwards no
+#                port from it.
 #   directives   sbatch's options of your own, each as a command line
 #                gives it, without #SBATCH, as --constraint=a100 or -C a100,
 #                split on spaces, without quotes. What Meridian sets, or

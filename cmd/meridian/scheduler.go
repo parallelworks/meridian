@@ -42,8 +42,10 @@ import (
 // variables the user's secret variables are read from, withhold, and
 // placements are named by a key derived from the key file, the same for
 // both, so that a cluster's placement is named alike whichever way its
-// login node is reached, and stays the member's where a member that named
-// none names it. A test changes the local driver as c.schedulers does.
+// login node is reached, and is checked and cancelled as before where a
+// member that named none names it; its listener's key isn't the same, so
+// the workers running then don't reach the coordinator again, and their
+// attempts end as lost. A test changes the local driver as c.schedulers does.
 // Its runs' directories are named by the store's ID, which runs.store is
 // set to once the coordinator has opened it, as ssh's Store is for the
 // Batch's.

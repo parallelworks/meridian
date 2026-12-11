@@ -4483,37 +4483,71 @@ IPv6's unique local ones, never a public one, at a port in the range the
 member names where a site's firewall opens only some, as Slurm's
 `SrunPortRange` does for `srun`; a login node without a private address
 fails the member, saying so (`scheduler_relay_no_address`). It reads
-each connection's TLS ClientHello, at most 16 KiB of it within 10
-seconds, and passes on only one that asks for the member's name, which
-its workers ask for, as a port scan doesn't, so that a program that
-connects to its port opens no channel on the SSH connection; that is a
-filter, not authentication. It passes such a connection on to the socket
-as TLS it can't decrypt, with what it read, at most 512 at once, closing
-any past them: TLS ends at the coordinator, not at the relay, and the
-coordinator's replicas share one key, so the hash a worker is started
-with holds whichever replica it reaches. The relay holds no secret and
-checks no one: the coordinator's key, and the attempt's bootstrap token
-and then its credential, do that. It ends with its session, as its
-standard input does, so nothing is left listening once the connection
-ends, as sshd sees it end; and where the socket doesn't answer as it
-passes a connection on, as one whose forwarding has ended, it ends
-itself, which ends the holder's listener; it notices only so, since a
-look at the socket would reach the coordinator as a connection of its
-own. Either way, the holder forwards again, and a connection dialed
-again, by its holder or the next, starts another relay, on whichever
-login node it reaches, at a port that can differ. The holder closes the
-relay's input as it lets the listener go, and waits for it to end before
-it ends the session. Each relay writes where it listens to the member's
+each connection's TLS ClientHello, at most 16 KiB of it within 3
+seconds, which a worker sends as soon as it has connected, and passes on
+only one that asks for the member's name, which its workers ask for, as
+a port scan doesn't, so that a program that connects to its port opens
+no channel on the SSH connection; that is a filter, not authentication.
+Any user of the login node can connect to the relay's port, so it holds
+at most 512 connections at once that haven't sent their ClientHello,
+and past them closes the one that has waited longest, once it has waited
+a second, to make room for the next, as the coordinator's own listener
+does for a request: connections that send nothing, however many, and
+however often opened again, keep a worker out for that second at most.
+It passes a connection that asks for the member's name on to the socket
+as TLS it can't decrypt, with what it read, at most 512 at once, which
+bounds the channels of the SSH connection it holds, closing any past
+them; once either side of one it passes on has ended, as the
+coordinator closing one that idles, the other has 5 seconds to, and then
+both are closed, so that clients that hold such connections without
+reading their end can't keep those places; it sets no bound on a
+connection both of whose sides go on, which a worker's long poll holds
+idle for as long as it waits. TLS ends at the coordinator, not at the
+relay, and the coordinator's replicas share one key, so the hash a
+worker is started with holds whichever replica it reaches. The relay
+holds no secret and checks no one: the coordinator's key, and the
+attempt's bootstrap token and then its credential, do that. It refuses
+a socket that isn't the member's in the login node's sockets directory,
+as `hello` says it, which only the user can open. It ends with its
+session, as its standard input does, so nothing is left listening once
+the connection ends, as sshd sees it end; and where the socket doesn't
+answer as it passes a connection on, as one whose forwarding has ended,
+or, as it looks every 5 seconds, another socket has taken the place of
+the one it started with, as when the coordinator forwarded the member's
+socket again, which removes the old one first, it ends itself, which
+ends the holder's listener; it doesn't look at the socket otherwise,
+since a dial that would only look would reach the coordinator as a
+connection of its own. Either way, the holder forwards again, and a
+connection dialed again, by its holder or the next, starts another
+relay, on whichever login node it reaches, at a port that can differ.
+The holder closes the relay's input as it lets the listener go, and
+waits 5 seconds at most for it to end before it ends the session, which
+sshd doesn't end the relay with, without a terminal: an old relay can so
+outlive its session for a while, as one whose connection dropped does
+until sshd notices. Each relay writes where it listens to the member's
 file in the home the cluster's nodes share, on a path no other user can
-change, and removes it as it ends, if it is still its own; that file,
-the same for every relay of the member, is how a scheduler's worker is
-started to reach the coordinator, and the worker reads it again before
-each connection it makes. A worker that meets another key there, as at a
-port another user took after a relay ended, reads the file again and
-tries again, having sent nothing of its attempt. Members of one login
-node whose relays listen alike, by their `relay` settings, share one
-relay, under one key, a keyed hash of the login node's host and the
-settings, and one whose relay listens elsewhere has its own. Where
+change, again every 30 seconds, and removes it as it ends, if it is
+still its own; that file, the same for every relay of the member, is how
+a scheduler's worker is started to reach the coordinator, and the worker
+reads it again before each connection it makes. Of two relays of a
+member that run at once, as such an old one and the one started after
+it, the one that started later holds the file: each writes over a file
+of a relay that started before it, or that hasn't been written for three
+minutes, as one whose writer was killed, and leaves a later one's be,
+looking again each time, so that they never write over each other's for
+as long as both run, and a write of the old one's that lands after the
+new one's is written over within 30 seconds. A worker that meets another
+key there, as at a port another user took after a relay ended, reads
+the file again and tries again, having sent nothing of its attempt.
+Members of one login node whose relays listen alike, by their `relay`
+settings, share one relay, under one key, a keyed hash of the login
+node's host and the settings, and one whose relay listens elsewhere has
+its own. Each relay holds one of its connection's sessions for as long
+as it runs, besides the 8 that Meridian's other requests take, under
+sshd's default `MaxSessions`, 10: so a login node's connection runs at
+most 2 relays, and a member whose relay would be a third is refused
+(`member_setting_invalid`) rather than wait for a session that may not
+come back. Where
 Meridian runs on the login node itself, it listens there in the same
 way, without SSH or a relay. A coordinator off the cluster opens no port
 on its own machine.
@@ -5422,9 +5456,13 @@ coordinator through a relay there ([Connections](#connections)). What
 follows holds either way: the login node's home, its directories and its
 listener are those of whichever machine runs the commands. A member's
 placement is named by a key derived from the state directory's key file,
-the same either way, so a cluster's placement keeps its name, and stays
-the member's, where the member comes to name its login node, or no
-longer does. `host` names the login node as `clusters.yaml` names a
+the same either way, so a cluster's placement keeps its name where the
+member comes to name its login node, or no longer does, and is checked
+and cancelled as before. Its workers' listener isn't: its key, and so
+the address file a running job's worker was started with, is another
+either way, so the workers of the jobs that run as the member's `host`
+changes don't reach the coordinator again, and their attempts end as
+lost, which a job's `retry:` of `worker-lost` places again. `host` names the login node as `clusters.yaml` names a
 cluster's host: an alias that ssh resolves, or a host's name or address,
 with no port; a port, a user, a jump host or an IPv6 address is the
 alias's, in the user's `ssh_config`.
@@ -5848,10 +5886,13 @@ A job's time limit is its `timeout:`. There is no separate walltime:
   ([Running steps](#running-steps)). On a cluster's login node, they can
   see the port the `slurm` backend, or its relay, listens at for its
   workers, and connect to it, but reach only the coordinator's TLS, and
-  its answers to a request without a token or a credential, which the
-  relay's 512 connections at once, and the coordinator's own bound on
-  its connections, bound; through a relay, only once their ClientHello
-  asks for the member's name, which nothing secret is. They can see
+  its answers to a request without a token or a credential; through a
+  relay, only once their ClientHello asks for the member's name, which
+  nothing secret is, and 512 such connections at once, each closed 5
+  seconds after the coordinator's side of it ends. Connections that send
+  nothing keep a worker out of a relay for a second at most, however
+  many they are; and the coordinator's own bound on its connections
+  keeps those that do from keeping a worker out longer. They can see
   `meridian host relay` in `ps`, with nothing secret in its arguments or
   its environment; its connections from the compute nodes; and the jobs'
   names, partitions and accounts in `squeue`. They can take a port a

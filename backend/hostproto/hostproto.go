@@ -71,7 +71,7 @@
 // SSH connection, and asks relay, in a session of the same connection, to
 // listen for the workers of a scheduler's member whose login node the host
 // is, on the host's private addresses, and to pass each connection on to
-// the socket (backend/batch's Relay). Once it listens, and has written
+// the socket (backend/batch's Relayer). Once it listens, and has written
 // where to the members' address file, it writes a Message with Relay set,
 // which says where; then it runs until its standard input ends, as when
 // the coordinator closes it, or the connection ends, or until it can't go

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/jsontext"
@@ -42,7 +43,13 @@ func TestSchedulerRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ssh := backendssh.New(backendssh.Options{Key: sshKey})
+	// The login node is where nothing listens, so that a probe of a member
+	// of it is answered at once.
+	config := filepath.Join(t.TempDir(), "ssh_config")
+	if err := os.WriteFile(config, []byte("Host login1\n  HostName 127.0.0.1\n  Port 1\n  ConnectTimeout 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ssh := backendssh.New(backendssh.Options{Key: sshKey, ConfigFile: config})
 	defer ssh.Close()
 	d, _, err := slurmDriver(c, keys, nil, ssh)
 	if err != nil {
@@ -64,6 +71,14 @@ func TestSchedulerRoutes(t *testing.T) {
 		if key, err := d.MemberKey(&backend.Member{Name: "x", Backend: "slurm", Settings: jsontext.Value(settings)}); err != nil || (key == farKey) != same {
 			t.Errorf("the key of %s is %q, %v; of %s, %q", settings, key, err, remote.Settings, farKey)
 		}
+	}
+	// A member is a batch scheduler's, on which the coordinator places no
+	// caller, whatever its login node: the driver says so, and leaves the
+	// refusal to the coordinator, whatever the login node answers.
+	probe, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if fit, _ := d.Probe(probe, remote, backend.Demand{CallsWorkflow: true}); !fit.Batch {
+		t.Errorf("the fit of a caller on a member of another login node is %+v", fit)
 	}
 	if d.EndWait() != max(d.local.EndWait(), d.remote.EndWait()) || d.EndWait() == 0 {
 		t.Errorf("EndWait is %v, of %v and %v", d.EndWait(), d.local.EndWait(), d.remote.EndWait())
