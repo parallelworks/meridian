@@ -12,22 +12,38 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/parallelworks/meridian/workerapi"
 )
 
 // MaxRelayed is the most connections a Relayer passes on at once, once
-// their ClientHellos have named the members' server: a worker holds a
-// few, so it is many workers' worth, and it bounds the channels the
-// coordinator's SSH connection carries for the relay. One past it is
+// their ClientHellos have named the members' server (relayedFor): more
+// than the coordinator's listener of the members holds, so that its
+// bound, which knows which connections wait for a request, decides which
+// go, and not the relay's, which doesn't. It bounds the channels the
+// coordinator's SSH connection carries for the relay too. One past it is
 // closed once its ClientHello is read.
-const MaxRelayed = 512
+const MaxRelayed = 2 * workerapi.MaxConnections
+
+// relayedFor is how many connections a relay passes on at once to a
+// listener that holds most, as MaxRelayed is of the coordinator's: the listener's, and as many again, which it
+// has closed in the last closedWait, within which the relay closes them
+// too, since past most it closes one for each it takes, and only one that
+// has waited a second for a request, so at most most of them a second.
+func relayedFor(most int) int { return 2 * most }
 
 // MaxWaiting is the most connections a Relayer holds at once that haven't
-// sent their ClientHello yet. Past it, the one that has waited longest is
-// closed, once it has waited waitingGrace, to make room for the next,
-// rather than the next refused (waitingSet): any user of the login node
-// can connect to the relay's port, and connections that send nothing
-// must not keep a worker out for longer than that.
-const MaxWaiting = 512
+// sent their ClientHello yet: as many as the coordinator's own listener
+// holds (workerapi.MaxConnections). Past it, the one that has waited
+// longest is closed, once it has waited waitingGrace, to make room for the
+// next, rather than the next refused (waitingSet): any user of the login
+// node can connect to the relay's port, and connections that send nothing
+// must not keep a worker out. So, as at the coordinator's own listener, a
+// relay takes up to MaxWaiting new connections a second however many send
+// nothing, and those that come faster wait in the system's queue of
+// connections to accept, which it empties as fast. Each one waiting can
+// hold up to maxHello of its ClientHello: 16 MiB at most in all.
+const MaxWaiting = workerapi.MaxConnections
 
 // What a Relayer reads of a connection before it passes it on: its TLS
 // ClientHello, at most maxHello bytes of it, within helloWait, which a
@@ -47,14 +63,21 @@ const (
 // (workerapisrv's connSet).
 const waitingGrace = time.Second
 
-// endWait is how long a relayed connection's other direction may go on
-// once one has ended, as the coordinator closing an idle connection, or
-// a worker closing its own: a worker closes its side as soon as it reads
-// the end of the coordinator's, so only a client that doesn't, as one
-// that holds a place, waits this long, and then both are closed. No bound
-// is set on a connection both of whose directions go on, which a worker's
-// long poll of the coordinator holds idle for as long as it waits.
-const endWait = 5 * time.Second
+// How long a relayed connection's other side may go on once one has
+// ended, before both are closed: closedWait once the coordinator's side
+// has, as it does closing an idle connection, or one it closes to make
+// room for another, whose client has nothing more to send it, and has
+// been sent all it said, so that the place goes within a second, as
+// relayedFor counts on; and endWait once the client's has, while the
+// coordinator may still answer. A worker closes its side as soon as it
+// reads the end of the coordinator's, so only a client that doesn't, as
+// one that holds a place, waits so long. No bound is set on a connection
+// both of whose sides go on, which a worker's long poll of the
+// coordinator holds idle for as long as it waits.
+const (
+	closedWait = time.Second
+	endWait    = 5 * time.Second
+)
 
 // socketCheck is how often a Relayer checks that the socket at its path
 // is still the one it started with.
@@ -81,9 +104,9 @@ type Relayer struct {
 	// ClientHello yet: MaxWaiting for 0.
 	Max, MaxWaiting int
 
-	// grace, endWait and check are waitingGrace, endWait and socketCheck,
-	// for 0, which a test shortens.
-	grace, endWait, check time.Duration
+	// grace, closedWait, endWait and check are waitingGrace, closedWait,
+	// endWait and socketCheck, for 0, which a test shortens.
+	grace, closedWait, endWait, check time.Duration
 }
 
 // ErrCoordinatorGone is Serve's error once the socket it passes
@@ -219,13 +242,17 @@ func (r *Relayer) pass(ctx context.Context, c net.Conn, waiting *waitingSet, slo
 	if _, err := up.Write(hello); err != nil {
 		return nil
 	}
-	ended := make(chan struct{}, 2)
+	// ended says which side ended first: the coordinator's, true, or the
+	// client's.
+	ended := make(chan bool, 2)
 	var wg sync.WaitGroup
-	wg.Go(func() { copyHalf(up, c); ended <- struct{}{} })
-	wg.Go(func() { copyHalf(c, up); ended <- struct{}{} })
-	// Once one direction has ended, the other has endWait to.
-	<-ended
-	deadline := time.Now().Add(orTime(r.endWait, endWait))
+	wg.Go(func() { copyHalf(up, c); ended <- false })
+	wg.Go(func() { copyHalf(c, up); ended <- true })
+	wait := orTime(r.endWait, endWait)
+	if <-ended {
+		wait = orTime(r.closedWait, closedWait)
+	}
+	deadline := time.Now().Add(wait)
 	_ = c.SetDeadline(deadline)
 	_ = up.SetDeadline(deadline)
 	wg.Wait()

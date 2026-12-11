@@ -465,6 +465,20 @@ const (
 	EnvBootstrapTokenFD   = "MERIDIAN_BOOTSTRAP_TOKEN_FD"
 )
 
+// MaxConnections is how many connections a coordinator's listener of the
+// API holds at once, by default: far more than the workers of a machine's
+// jobs hold, each a few. Past it, a new one closes the one that has waited
+// longest for a request, once that one has waited a second. A relay that
+// passes a member's workers' connections on to a listener (backend/batch)
+// holds as many again, and more, so that the listener's bound, which knows
+// what each connection is doing, is the one that decides.
+const MaxConnections = 1024
+
+// DialTimeout is how long a worker gives each address of the
+// coordinator's to connect at, TLS's handshake included, and meridian
+// batch each as it checks that a relay is up.
+const DialTimeout = 10 * time.Second
+
 // TLSGroups are the key exchanges of a worker's TLS 1.3 connection to its
 // coordinator: ML-KEM with ECDH on P-256 or on P-384, and ECDH on either
 // alone, each of which FIPS 140-3 approves. crypto/tls offers them in an

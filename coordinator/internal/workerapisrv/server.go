@@ -101,9 +101,9 @@ const (
 )
 
 // DefaultMaxConnections is how many connections a server holds at once
-// unless Options.MaxConnections says another: far more than the workers of
-// a machine's jobs hold, each a few.
-const DefaultMaxConnections = 1024
+// unless Options.MaxConnections says another (workerapi.MaxConnections),
+// which a relay's bounds are made of.
+const DefaultMaxConnections = workerapi.MaxConnections
 
 // idleTime is how long a connection is kept between requests. A worker
 // polls for control again as soon as a poll is answered, so its

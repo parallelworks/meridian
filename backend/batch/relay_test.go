@@ -37,6 +37,12 @@ type relayRig struct {
 	addresses   []string
 	accepted    atomic.Int32
 	hangUp      atomic.Bool
+	// limit, where it is set, holds the connections that haven't sent a
+	// line yet, as the coordinator's own listener holds those that
+	// haven't sent a request (workerapisrv's connSet): past its most, a
+	// new one closes the one that has waited longest, once it has waited
+	// its grace, and until then waits.
+	limit       atomic.Pointer[waitingSet]
 	coordinator net.Listener
 	cert        *x509.Certificate
 	tls         *tls.Config
@@ -86,15 +92,26 @@ func (r *relayRig) listenCoordinator(t *testing.T) {
 			if err != nil {
 				return
 			}
+			limit := r.limit.Load()
+			if limit != nil && !limit.add(c) {
+				_ = c.Close()
+				continue
+			}
 			r.accepted.Add(1)
 			go func() {
 				defer c.Close()
+				if limit != nil {
+					defer limit.remove(c)
+				}
 				tc := tls.Server(c, r.tls)
 				buf := make([]byte, 64)
 				for {
 					n, err := tc.Read(buf)
 					if err != nil {
 						return
+					}
+					if limit != nil {
+						limit.remove(c)
 					}
 					if _, err := tc.Write(buf[:n]); err != nil || r.hangUp.Load() {
 						return
@@ -321,16 +338,77 @@ func TestRelayEnded(t *testing.T) {
 	t.Parallel()
 	r := newRelayRig(t)
 	r.hangUp.Store(true)
-	r.serve(t.Context(), &Relayer{Max: 1, endWait: 200 * time.Millisecond})
+	r.serve(t.Context(), &Relayer{Max: 1})
 	held, err := r.connect(t, RelayName(r.key))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer held.Close()
+	start := time.Now()
 	waitFor(t, func() bool {
 		_, err := r.dial(t, RelayName(r.key))
 		return err == nil
 	})
+	// Within closedWait, a second, which relayedFor counts on.
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("the place of a connection the coordinator ended was given up after %v", took)
+	}
+}
+
+// TestRelayBounds checks that a relay's bounds are made of the
+// coordinator's own listener's: as many waiting connections as it holds,
+// and more passed on than it holds, so that its bound decides.
+func TestRelayBounds(t *testing.T) {
+	t.Parallel()
+	if MaxWaiting != workerapi.MaxConnections || MaxRelayed <= workerapi.MaxConnections || MaxRelayed != relayedFor(workerapi.MaxConnections) {
+		t.Errorf("a relay holds %d waiting, and passes %d on, of a listener's %d", MaxWaiting, MaxRelayed, workerapi.MaxConnections)
+	}
+}
+
+// TestRelayCoordinatorDecides checks that connections that ask for the
+// members' name, and then send nothing, can't keep a worker out where the
+// coordinator closes them, as its own listener does once it holds as many
+// as it may: of three times as many as the coordinator holds, each opened
+// again as it is closed, the relay passes on as many as relayedFor says,
+// enough that the coordinator sees new ones, and closes those that wait,
+// whose places the relay gives up within a second; and a worker's
+// connection passes.
+func TestRelayCoordinatorDecides(t *testing.T) {
+	t.Parallel()
+	r := newRelayRig(t)
+	const most = 2
+	r.limit.Store(newWaitingSet(most, 300*time.Millisecond))
+	r.serve(t.Context(), &Relayer{Max: relayedFor(most)})
+	ctx, stop := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer stop()
+	for range 3 * most {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				c, err := (&net.Dialer{}).DialContext(ctx, "tcp", r.addresses[0])
+				if err != nil {
+					continue
+				}
+				// The ClientHello of the members' name, and nothing after.
+				_ = tls.Client(c, &tls.Config{MinVersion: tls.VersionTLS13, ServerName: RelayName(r.key), InsecureSkipVerify: true}).HandshakeContext(ctx) //nolint:gosec // a client that holds a place
+				stopRead := context.AfterFunc(ctx, func() { _ = c.Close() })
+				_, _ = c.Read(make([]byte, 1))
+				stopRead()
+				_ = c.Close()
+			}
+		})
+	}
+	time.Sleep(200 * time.Millisecond) //nolint:forbidigo // the holders' connections being passed on, which nothing signals
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if _, err := r.dial(t, RelayName(r.key)); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a worker's connection didn't pass among connections that ask for the members' name and send nothing")
+		}
+	}
 }
 
 // TestRelaySocketReplaced checks that a relay ends once another socket
