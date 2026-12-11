@@ -26,8 +26,10 @@
 #   default-timeout  the timeout: of a job that has none.
 #   settings         its backend's own.
 #
-# A slurm member submits jobs to Slurm, 21.08 or later, on this machine,
-# which must be the cluster's login node. Its settings:
+# A slurm member submits jobs to Slurm, 21.08 or later, on the cluster's
+# login node: this machine, or the one its host names, which Meridian
+# reaches over SSH, as an ssh member's host, and where it keeps a relay
+# its jobs reach it through, at no port of this machine. Its settings:
 #   partition    the partition, or the cluster's default.
 #   account, qos, reservation
 #                as sbatch's --account, --qos and --reservation.
@@ -35,7 +37,7 @@
 #   exclusive    true asks for whole nodes.
 #   gpu-type     the type of GPU a job's resources: gpu asks for.
 #   walltime     a fixed time to ask for, as 4h, whatever a job's timeout:.
-#   relay        where its jobs reach Meridian on this machine: network, a
+#   relay        where its jobs reach Meridian on the login node: network, a
 #                private network, as 10.1.0.0/16, of whose addresses they
 #                reach it at; and ports, a range of ports to listen at, as
 #                60001-63000, which your site's firewall opens, where it
@@ -43,8 +45,11 @@
 #                listens on each private address, those on the network of
 #                Slurm's controller first, at a port of SrunPortRange, or
 #                any.
-#   host         a login node over SSH, which isn't built yet: an ssh alias,
-#                or a host's name or address, as clusters.yaml's host.
+#   host         the login node, over SSH, where it isn't this machine: an
+#                ssh alias, or a host's name or address, as clusters.yaml's
+#                host; a port, a user or a jump host is the alias's, in
+#                your ssh_config. Its sshd must forward Unix sockets, as
+#                it does by default.
 #   directives   sbatch's options of your own, each as a command line
 #                gives it, without #SBATCH, as --constraint=a100 or -C a100,
 #                split on spaces, without quotes. What Meridian sets, or
@@ -57,8 +62,8 @@
 #                which a nodefile's relative path is read.
 # Meridian keeps what its jobs read in your home, which the cluster's
 # nodes must share: ${XDG_STATE_HOME:-~/.local/state}/meridian/batch and
-# runs, and ${XDG_CACHE_HOME:-~/.cache}/meridian/bin. Its own state,
-# MERIDIAN_STATE_DIR, must be on this machine's own disk.
+# runs, and ${XDG_CACHE_HOME:-~/.cache}/meridian/bin, on the login node.
+# Its own state, MERIDIAN_STATE_DIR, must be on this machine's own disk.
 
 hpc:
   members:
@@ -81,6 +86,19 @@ hpc:
       backend: local
       isolation: host
       resources: {cpu: 2, memory: 4Gi}
+
+# A cluster whose login node Meridian reaches over SSH, from a laptop or a
+# workstation: hpc-login is an alias in your ssh_config.
+remote-hpc:
+  members:
+    - name: cpu
+      backend: slurm
+      isolation: host
+      settings:
+        host: hpc-login
+        partition: compute
+        account: proj42
+        relay: {ports: 60001-63000}
 
 lab:
   members:

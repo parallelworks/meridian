@@ -2421,9 +2421,9 @@
     ]
   },
   "backend_not_built": {
-    "why": "A member names the backend that starts workers on it: local, ssh, kubernetes, slurm or pbs. This release of Meridian has the local, ssh and slurm backends, and the slurm backend only for a login node that Meridian runs on: so placement leaves out a member of another backend, and a slurm member that names another login node (host), and places the job on another member of its group if there is one.",
+    "why": "A member names the backend that starts workers on it: local, ssh, kubernetes, slurm or pbs. This release of Meridian has the local, ssh and slurm backends: so placement leaves out a member of another backend, and places the job on another member of its group if there is one.",
     "fix": [
-      "Run the job in a group with a member of a backend this release has, or run Meridian on the cluster's login node and drop the member's host, until a release has what the member needs."
+      "Run the job in a group with a member of a backend this release has, until a release has what the member needs."
     ]
   },
   "worker_binary_unsafe": {
@@ -2596,7 +2596,7 @@
     ]
   },
   "ssh_forwarding_refused": {
-    "why": "A worker on a host reaches the coordinator through a Unix socket on the host, which sshd listens on for the coordinator, and forwards over its SSH connection (streamlocal-forward@openssh.com, as ssh -R does with a socket's path). Meridian opens no port, on either side. sshd refused: it doesn't forward Unix sockets, as with AllowStreamLocalForwarding no or DisableForwarding yes in sshd_config, or it couldn't listen at the path.",
+    "why": "A worker on a host reaches the coordinator through a Unix socket on the host, which sshd listens on for the coordinator, and forwards over its SSH connection (streamlocal-forward@openssh.com, as ssh -R does with a socket's path). A slurm member whose login node Meridian reaches over SSH forwards one there too, which its relay passes the member's workers' connections on to. Meridian opens no port, on either side. sshd refused: it doesn't forward Unix sockets, as with AllowStreamLocalForwarding no or DisableForwarding yes in sshd_config, or it couldn't listen at the path.",
     "fix": [
       "Ask the host's administrators to allow forwarding Unix sockets: AllowStreamLocalForwarding yes, or all, in sshd_config.",
       "Check that ssh -R <path>:/dev/null <host> true can forward a socket there, from the same machine and user."
@@ -2686,7 +2686,7 @@
     ]
   },
   "member_setting_invalid": {
-    "why": "A member of the slurm backend takes these settings, in groups.yaml: partition, account, qos and reservation, as text; nodes, a whole number of at least 1; exclusive, true or false; gpu-type, as text; walltime, a duration, written as a workflow's timeout: is; relay, a mapping of network, a network in CIDR notation, as 10.1.0.0/16, every address of which is private, whose addresses of the login node the member's workers reach the coordinator at, written relay.network, and ports, a port, or a range of them, as 60001-63000, that it listens at, written relay.ports; and host, the login node, which a later release reaches over SSH. A key it doesn't take, a value of another type, or one it can't use, as text with a control character, is refused rather than ignored, so that a job is never submitted other than as the member says. A member's max-walltime and walltime can't be longer than its partition's MaxTime, to which the scheduler would hold a job; and where the cluster has no default partition, the member must name one.",
+    "why": "A member of the slurm backend takes these settings, in groups.yaml: partition, account, qos and reservation, as text; nodes, a whole number of at least 1; exclusive, true or false; gpu-type, as text; walltime, a duration, written as a workflow's timeout: is; relay, a mapping of network, a network in CIDR notation, as 10.1.0.0/16, every address of which is private, whose addresses of the login node the member's workers reach the coordinator at, written relay.network, and ports, a port, or a range of them, as 60001-63000, that it listens at, written relay.ports; and host, the login node, where it isn't the machine Meridian runs on, which Meridian reaches over SSH: an ssh alias, or a host's name or address. A key it doesn't take, a value of another type, or one it can't use, as text with a control character, is refused rather than ignored, so that a job is never submitted other than as the member says. A member's max-walltime and walltime can't be longer than its partition's MaxTime, to which the scheduler would hold a job; and where the cluster has no default partition, the member must name one.",
     "fix": [
       "Correct the setting in groups.yaml, as the message says.",
       "scontrol show partition shows a partition's limits, and which partition is the default."
@@ -2745,9 +2745,9 @@
     ]
   },
   "scheduler_relay_no_address": {
-    "why": "A scheduler's compute nodes reach the coordinator through its login node, where Meridian runs there: it listens for the member's workers there, and writes where to a file in the home the cluster's nodes share, which the workers read. It listens only on the login node's private addresses, those of RFC 1918 and RFC 6598 and IPv6's unique local ones, on interfaces that are up and running, never on a loopback, link-local or public one, so that nothing outside the site's own networks can reach it; where the member's relay.network names a network, only on those in it. Those the system routes to the scheduler's controller from, or in its network, come first, since compute nodes reach it. This login node has none, so the member's jobs would never reach the coordinator, and placement leaves the member out.",
+    "why": "A scheduler's compute nodes reach the coordinator through its login node: Meridian, where it runs there, or else the relay it runs there over SSH (meridian host relay), listens for the member's workers there, and writes where to a file in the home the cluster's nodes share, which the workers read. It listens only on the login node's private addresses, those of RFC 1918 and RFC 6598 and IPv6's unique local ones, on interfaces that are up and running, never on a loopback, link-local or public one, so that nothing outside the site's own networks can reach it; where the member's relay.network names a network, only on those in it. Those the system routes to the scheduler's controller from, or in its network, come first, since compute nodes reach it. This login node has none, so the member's jobs would never reach the coordinator, and placement leaves the member out.",
     "fix": [
-      "Run Meridian on a login node that has a private address on the network its compute nodes share, as ip address shows.",
+      "Use a login node that has a private address on the network its compute nodes share, as ip address shows: run Meridian there, or name it as the member's host.",
       "Or, where the member's relay.network names a network, name one that holds one of the login node's private addresses."
     ]
   },

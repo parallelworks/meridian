@@ -76,12 +76,13 @@ The `meridian` command wires the packages together with local resolvers.
 It runs a coordinator in its own process, with a SQLite store: today it
 validates a workflow (`meridian validate`), runs one, its jobs on this
 machine with the `local` backend, on hosts with the `ssh` backend, or on
-a Slurm cluster whose login node this machine is with the `slurm` backend
-(`meridian run`), shows runs and their logs (`meridian status` and
+a Slurm cluster, from its login node or over SSH to it, with the `slurm`
+backend (`meridian run`), shows runs and their logs (`meridian status` and
 `logs`), takes up a run whose command stopped (`meridian resume`), cancels
 one (`meridian cancel`), runs one attempt of a job as a worker (`meridian
-worker`), runs the local backend on a host for the `ssh` backend
-(`meridian host`), and runs a scheduler's job for the `slurm` backend
+worker`), runs the local backend on a host for the `ssh` backend, and
+Slurm's commands, and a relay of its workers, on a login node for the
+`slurm` backend (`meridian host`), and runs a scheduler's job for the `slurm` backend
 (`meridian batch`), and its other commands say they aren't built yet
 ([The `meridian` command](#the-meridian-command)). A
 platform wires them with its own resolvers, Postgres, whose store isn't
@@ -4465,41 +4466,57 @@ there, takes its compute nodes' connections.
 | --- | --- |
 | `local` | A Unix socket in a directory only the user can open. |
 | `ssh` | A Unix socket on the host that the coordinator forwards over its SSH connection, so no port opens on either side. |
-| `slurm`, `pbs` | TLS 1.3 to the coordinator, checked against its key's hash, at a port the coordinator listens on on the login node, where it runs. A relay that `meridian host` would keep there, for a coordinator elsewhere, isn't built yet. |
+| `slurm`, `pbs` | TLS 1.3 to the coordinator, checked against its key's hash, at a port on the login node: the coordinator's own, where it runs there, or else a relay's, which `meridian host` keeps there for a coordinator elsewhere, and which passes each connection on to a socket the coordinator forwards over its SSH connection. |
 | `kubernetes` | TLS 1.3 to the coordinator's address, checked the same way. |
 
 A coordinator outside a cluster drives Slurm or PBS over SSH, on its login
 node, as the `ssh` backend drives a host. Compute nodes reach the login
 node, as `srun` and an interactive `qsub` need them to, but rarely the
 coordinator's machine. So the holder of the login node's connection
-forwards a socket there, as for a host's workers, and runs `meridian host
-relay`, which isn't built yet, in a session of the same connection, which
-it holds one of the connection's sessions for. The relay listens on the
-login node's private addresses, RFC 1918's, RFC 6598's and IPv6's
-unique local ones, never a public one, at a port in the range the
+forwards a socket there, in its sockets directory, as for a host's
+workers, and runs `meridian host relay` in a session of the same
+connection, which it holds one of the connection's sessions for. The
+relay listens on the login node's private addresses, chosen as the
+coordinator chooses its own where it runs there ([The `slurm` and `pbs`
+backends](#the-slurm-and-pbs-backends)): RFC 1918's, RFC 6598's and
+IPv6's unique local ones, never a public one, at a port in the range the
 member names where a site's firewall opens only some, as Slurm's
 `SrunPortRange` does for `srun`; a login node without a private address
-fails the member, saying
-so. It passes each connection on to the socket as TLS it can't decrypt:
-TLS ends at the coordinator, not at the relay, and the coordinator's
-replicas share one key, so the hash a worker is started with holds
-whichever replica it reaches. The relay holds no secret and checks no
-one: the coordinator's key, and the attempt's bootstrap token and then
-its credential, do that. It ends with its session, so nothing is left
-listening once the connection ends, as sshd sees it end, and a
-connection dialed again, by its holder or the next, starts another, on
-whichever login node it reaches, at a port that can differ. Each writes
-where it listens to the member's file in the home the cluster's nodes
-share, on a path no other user can change; that file, the same for every
-relay of the member, is how a scheduler's worker is started to reach the
-coordinator, and the worker reads it again before each connection it
-makes. A worker that meets another key there, as at a port another user
-took after a relay ended, reads the file again and tries again, having
-sent nothing of its attempt. Where Meridian runs on the login node
-itself, it listens there in the same way, without SSH or a relay, which
-is what is built today ([The `slurm` and `pbs`
-backends](#the-slurm-and-pbs-backends)). A coordinator off the cluster
-opens no port on its own machine.
+fails the member, saying so (`scheduler_relay_no_address`). It reads
+each connection's TLS ClientHello, at most 16 KiB of it within 10
+seconds, and passes on only one that asks for the member's name, which
+its workers ask for, as a port scan doesn't, so that a program that
+connects to its port opens no channel on the SSH connection; that is a
+filter, not authentication. It passes such a connection on to the socket
+as TLS it can't decrypt, with what it read, at most 512 at once, closing
+any past them: TLS ends at the coordinator, not at the relay, and the
+coordinator's replicas share one key, so the hash a worker is started
+with holds whichever replica it reaches. The relay holds no secret and
+checks no one: the coordinator's key, and the attempt's bootstrap token
+and then its credential, do that. It ends with its session, as its
+standard input does, so nothing is left listening once the connection
+ends, as sshd sees it end; and where the socket doesn't answer as it
+passes a connection on, as one whose forwarding has ended, it ends
+itself, which ends the holder's listener; it notices only so, since a
+look at the socket would reach the coordinator as a connection of its
+own. Either way, the holder forwards again, and a connection dialed
+again, by its holder or the next, starts another relay, on whichever
+login node it reaches, at a port that can differ. The holder closes the
+relay's input as it lets the listener go, and waits for it to end before
+it ends the session. Each relay writes where it listens to the member's
+file in the home the cluster's nodes share, on a path no other user can
+change, and removes it as it ends, if it is still its own; that file,
+the same for every relay of the member, is how a scheduler's worker is
+started to reach the coordinator, and the worker reads it again before
+each connection it makes. A worker that meets another key there, as at a
+port another user took after a relay ended, reads the file again and
+tries again, having sent nothing of its attempt. Members of one login
+node whose relays listen alike, by their `relay` settings, share one
+relay, under one key, a keyed hash of the login node's host and the
+settings, and one whose relay listens elsewhere has its own. Where
+Meridian runs on the login node itself, it listens there in the same
+way, without SSH or a relay. A coordinator off the cluster opens no port
+on its own machine.
 
 Where a member's workers reach the coordinator over TLS, the replica that
 holds the member's listener serves TLS on it: TLS 1.3 alone, HTTP/1.1,
@@ -4907,7 +4924,7 @@ outputs, which are capped.
 | `local` | As a process detached from the terminal | A rootless container |
 | `ssh` | Over SSH, detached so it outlives the connection: in a session of its own, or, where logind ends a session's processes with it and the user lingers, in a scope of their service manager (`systemd-run --user --scope`) | A rootless container |
 | `kubernetes` | As a pod, through the Kubernetes API | A rootless container: the pod, run as a non-root user |
-| `slurm`, `pbs` | As a batch job, submitted on the login node, where Meridian runs there, as built today, or through `meridian host` over SSH | The host |
+| `slurm`, `pbs` | As a batch job, submitted on the login node, where Meridian runs there, or through `meridian host` over SSH | The host |
 
 A member can choose stronger isolation, such as a microVM, or name host
 isolation explicitly. It never gets weaker isolation than it asked for: when
@@ -4921,7 +4938,7 @@ Today the `local` backend (`backend/local`), the `ssh` backend
 (`backend/ssh`), which runs the local backend on its host through
 `meridian host` ([The `ssh` backend](#the-ssh-backend)), and the `slurm`
 backend (`backend/slurm`, over `backend/batch`), for a login node that
-Meridian runs on ([The `slurm` and `pbs`
+Meridian runs on, or that it reaches over SSH ([The `slurm` and `pbs`
 backends](#the-slurm-and-pbs-backends)), are built, and all run a
 member's jobs on the host only. A member of the first two names
 `isolation: host`, as the built-in `local` group's member does, and as
@@ -4930,11 +4947,7 @@ isolation or none, which for a scheduler is the host. One that names a
 runtime, or, of the first two, none, which is a rootless container, has
 `isolation_not_built`, so placement leaves it out rather than run its
 jobs on the host. A member of another backend has `backend_not_built`
-(`backend.NotBuilt`), and so has a `slurm` member that names another
-login node than this machine (`host`): a driver of that login node's
-scheduler over SSH exists, but isn't used, as its jobs' workers couldn't
-reach the coordinator through it yet, so Meridian never connects to the
-login node.
+(`backend.NotBuilt`).
 
 The `local` backend starts `meridian worker` from the binary that places
 it, once it has checked that no other user can change that binary, or the
@@ -5041,9 +5054,9 @@ gone without its records, or pending for a reason that won't clear,
 which its grace, and its wait to be withdrawn, count from. What a
 `probe` says is kept for 30 seconds, as long as an estimate is kept, so
 that the coordinator's second look, as it places the job, asks the
-login node nothing. None of this is used yet: such a member has
-`backend_not_built` until its workers can reach the coordinator through
-the login node.
+login node nothing. `relay` passes the member's workers' connections on
+to the coordinator ([Connections](#connections)), until its standard
+input ends.
 
 On the host:
 - **Its state** is the state directory's
@@ -5174,8 +5187,9 @@ local backend there through `meridian host`
 ([Backends and isolation](#backends-and-isolation)), through which it
 can drive a cluster's login node's scheduler too, over the same
 connections, for a `slurm` member that names one, with a snapshot of
-the jobs it watches there, which one `status` session refreshes; that
-isn't used yet.
+the jobs it watches there, which one `status` session refreshes, and
+whose jobs' workers reach it through a relay there
+([Connections](#connections)).
 Besides those:
 
 - **The binary on the host.** A host of the coordinator's system and
@@ -5398,17 +5412,22 @@ Where format 1, as ACTIVATE runs it, does otherwise:
 
 A member of the `slurm` backend is a partition of a Slurm cluster, of
 release 21.08 or later, with the account, QoS and reservation to submit
-with; `pbs` isn't built yet. Today the backend runs on the cluster's
-login node: `meridian run` runs there, and runs Slurm's own commands in
-its own process. A member that names another login node (`host`) has
-`backend_not_built`: a driver of that login node's Slurm over SSH,
-through `meridian host`, exists ([Backends and
-isolation](#backends-and-isolation)), but isn't used, as its jobs'
-workers, on the cluster's compute nodes, couldn't reach the coordinator
-through the login node yet, so Meridian never connects to it. `host`
-names it as `clusters.yaml` names a cluster's host: an alias that ssh resolves, or a host's name or address, with no
-port; a port, a user, a jump host or an IPv6 address is the alias's, in
-the user's `ssh_config`.
+with; `pbs` isn't built yet. The backend runs Slurm's commands on the
+cluster's login node: in `meridian run`'s own process, where it runs
+there, or, for a member that names another login node (`host`), in
+`meridian host` there, which the coordinator reaches over SSH as the
+`ssh` backend reaches a host ([The `ssh` backend](#the-ssh-backend)),
+and whose jobs' workers, on the cluster's compute nodes, reach the
+coordinator through a relay there ([Connections](#connections)). What
+follows holds either way: the login node's home, its directories and its
+listener are those of whichever machine runs the commands. A member's
+placement is named by a key derived from the state directory's key file,
+the same either way, so a cluster's placement keeps its name, and stays
+the member's, where the member comes to name its login node, or no
+longer does. `host` names the login node as `clusters.yaml` names a
+cluster's host: an alias that ssh resolves, or a host's name or address,
+with no port; a port, a user, a jump host or an IPv6 address is the
+alias's, in the user's `ssh_config`.
 
 **Its settings** name each as Slurm's own option does: `partition`, or
 the cluster's default; `account`, `qos` and `reservation`; `nodes`, how
@@ -5698,8 +5717,8 @@ or queue behind one submitted meanwhile, and stays queued. Each estimate
 takes a job's ID, as a submission does, and runs the site's
 `job_submit` plugin, as Slurm checks a submission.
 
-**Its workers reach Meridian** on the login node, where the backend
-listens for them as a relay would ([Connections](#connections)): on its
+**Its workers reach Meridian** on the login node, where the backend, or
+its relay, listens for them, the two alike ([Connections](#connections)): on its
 private addresses, RFC 1918's, RFC 6598's and IPv6's unique local ones,
 of interfaces that are up and running, never a loopback, link-local or
 public one, not even where a site's own network is public address space;
@@ -5720,8 +5739,10 @@ with a nonce of the listener's own, again every 30 seconds while the
 listener listens, with its directory where they are gone, and removed as
 it stops, if it is still the listener's own: one another listener wrote
 since, it leaves be. What Slurm last said of its controllers and its
-ports is kept beside it, by a keyed hash of the path of Slurm's config
-file and the login node's name and machine ID, systemd's or else
+ports is kept beside it, named by a hash, keyed where the coordinator
+runs there, and SHA-256's alone in a relay, which holds no key, of the
+path of Slurm's config file and the login node's name and machine ID,
+systemd's or else
 D-Bus's, where it has one, which it knows without asking the controller,
 so that a listener taken over while the controller doesn't answer still
 listens, and the login nodes of two clusters that share a home keep
@@ -5825,12 +5846,25 @@ A job's time limit is its `timeout:`. There is no separate walltime:
   directories: the worker refuses one of a run's tree that another user
   owns, or that its group or other users can change
   ([Running steps](#running-steps)). On a cluster's login node, they can
-  see the port the `slurm` backend listens at for its workers, and
-  connect to it, but reach only the coordinator's TLS, and its answers to
-  a request without a token or a credential; the address file, the
-  tokens and what a job reads wait in directories of the user's alone, in
-  the home the cluster's nodes share; and nothing listens on a compute
-  node ([The `slurm` and `pbs` backends](#the-slurm-and-pbs-backends)).
+  see the port the `slurm` backend, or its relay, listens at for its
+  workers, and connect to it, but reach only the coordinator's TLS, and
+  its answers to a request without a token or a credential, which the
+  relay's 512 connections at once, and the coordinator's own bound on
+  its connections, bound; through a relay, only once their ClientHello
+  asks for the member's name, which nothing secret is. They can see
+  `meridian host relay` in `ps`, with nothing secret in its arguments or
+  its environment; its connections from the compute nodes; and the jobs'
+  names, partitions and accounts in `squeue`. They can take a port a
+  relay that ended left, where a worker that tries it before the file
+  is written again meets another key, sends nothing of its attempt, and
+  tries again. They can't read the address file, the tokens or what a job
+  reads, which wait in directories of the user's alone, in the home the
+  cluster's nodes share; nor reach the socket the relay passes
+  connections on to, in a directory of the user's alone, which the relay
+  checks before it passes anything on; nor pass for the coordinator,
+  whose key a worker checks, or a worker, which shows its token, and then
+  its credential. Nothing listens on a compute node ([The `slurm` and
+  `pbs` backends](#the-slurm-and-pbs-backends)).
 - **The user's own processes can.** With the `local` backend, a workflow's
   steps run as the user who started it, so they can read what the user can:
   the state directory's key file, `secret-record.key`, and its database,
