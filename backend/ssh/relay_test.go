@@ -218,7 +218,8 @@ func TestBatchForward(t *testing.T) {
 // sshconn.MaxHeld relays, apart from the sessions of Meridian's other
 // requests: on a connection of two of those, two relays of members whose
 // relays listen apart run, a third member's is refused at once, saying
-// why, and the login node still checks and places jobs.
+// why, as its probe says, until one of the others ends; and the login
+// node still checks and places jobs.
 func TestBatchRelays(t *testing.T) {
 	br := newBatchRig(t)
 	br.d.Pool.Dialer.Sessions = 2
@@ -229,6 +230,7 @@ func TestBatchRelays(t *testing.T) {
 			Settings: jsontext.Value(fmt.Sprintf(`{"host":"login","partition":"debug","relay":{"ports":"%d"}}`, 47100+i)),
 		}
 	}
+	var relays []net.Listener
 	for _, m := range members[:sshconn.MaxHeld] {
 		var l net.Listener
 		err := askAgain(t, func() (err error) {
@@ -239,6 +241,7 @@ func TestBatchRelays(t *testing.T) {
 			t.Fatalf("Forward(%s): %v", m.Name, err)
 		}
 		defer l.Close()
+		relays = append(relays, l)
 	}
 	start := time.Now()
 	_, err := br.b.Forward(ctx(t, 20*time.Second), members[sshconn.MaxHeld])
@@ -275,6 +278,13 @@ func TestBatchRelays(t *testing.T) {
 	}
 	if fit := probe(members[0]); fit.Problem != nil {
 		t.Errorf("the fit of a member whose relay runs is %+v", fit)
+	}
+	// Once one of the relays ends, the third member's can run.
+	if err := relays[0].Close(); err != nil {
+		t.Fatal(err)
+	}
+	if fit := probe(members[sshconn.MaxHeld]); fit.Problem != nil {
+		t.Errorf("the fit of a member whose relay could run, once another's ended, is %+v", fit)
 	}
 }
 
