@@ -466,12 +466,14 @@ const (
 )
 
 // TLSGroups are the key exchanges of a worker's TLS 1.3 connection to its
-// coordinator, in the order the worker offers them: ML-KEM with ECDH on
-// P-256 or on P-384, then ECDH on either alone, each of which FIPS 140-3
-// approves. The coordinator's listener takes these and no other: crypto/tls
-// takes X25519's hybrid with ML-KEM too in FIPS 140-3 mode, but X25519
-// isn't an algorithm FIPS 140-3 approves, and a worker that offered it
-// first would pay a HelloRetryRequest's round trip on each connection.
+// coordinator: ML-KEM with ECDH on P-256 or on P-384, and ECDH on either
+// alone, each of which FIPS 140-3 approves. crypto/tls offers them in an
+// order of its own, whatever the order here, and sends key shares of
+// ML-KEM with ECDH on P-256, and of ECDH on P-256 alone. The coordinator's
+// listener takes these and no other: crypto/tls takes X25519's hybrid
+// with ML-KEM too in FIPS 140-3 mode, but X25519 isn't an algorithm FIPS
+// 140-3 approves, and a worker that offered it first would pay a
+// HelloRetryRequest's round trip on each connection.
 var TLSGroups = []tls.CurveID{tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024, tls.CurveP256, tls.CurveP384}
 
 // PinnedTLS returns the TLS config of a client that talks only to a
