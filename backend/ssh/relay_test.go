@@ -258,6 +258,56 @@ func TestBatchRelays(t *testing.T) {
 	if err != nil || p.ID == "" {
 		t.Errorf("a place beside the relays: %+v, %v", p, err)
 	}
+	// A probe says the third member can't run a job, so that placement
+	// takes another, and a member whose relay runs can.
+	probe := func(m *backend.Member) backend.Fit {
+		var fit backend.Fit
+		if err := askAgain(t, func() (err error) {
+			fit, err = br.b.Probe(ctx(t, time.Minute), m, backend.Demand{TimeoutSeconds: 600})
+			return err
+		}); err != nil {
+			t.Fatalf("Probe(%s): %v", m.Name, err)
+		}
+		return fit
+	}
+	if fit := probe(members[sshconn.MaxHeld]); fit.Problem == nil || fit.Problem.Code != problems.MemberSettingInvalid.Code() || fit.Problem.Params["reason"] != "relays" {
+		t.Errorf("the fit of a member whose relay would be a third is %+v", fit)
+	}
+	if fit := probe(members[0]); fit.Problem != nil {
+		t.Errorf("the fit of a member whose relay runs is %+v", fit)
+	}
+}
+
+// TestBatchRelayOpen checks that a relay whose session sshd doesn't open,
+// as one whose MaxSessions are taken refuses each, fails within its while
+// (relayOpen), though the holder's context has no deadline, so that the
+// holder tries again after a while, rather than wait for ever.
+func TestBatchRelayOpen(t *testing.T) {
+	br := newBatchRig(t)
+	defer func(was time.Duration) { relayOpen = was }(relayOpen)
+	relayOpen = time.Second
+	// The login node is learned, over the connection, first.
+	if err := br.forwardBatch().Close(); err != nil {
+		t.Fatal(err)
+	}
+	br.server.RefuseSessions(-1)
+	defer br.server.RefuseSessions(0)
+	done := make(chan error, 1)
+	go func() {
+		l, err := br.b.Forward(t.Context(), br.m)
+		if err == nil {
+			l.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || problems.IsProblem(err) {
+			t.Errorf("a relay whose session isn't opened: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Forward waits for a relay's session for ever")
+	}
 }
 
 // TestBatchKeys checks a member's key: the same for each member of a login

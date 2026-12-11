@@ -4489,20 +4489,36 @@ only one that asks for the member's name, which its workers ask for, as
 a port scan doesn't, so that a program that connects to its port opens
 no channel on the SSH connection; that is a filter, not authentication.
 Any user of the login node can connect to the relay's port, so it holds
-at most 512 connections at once that haven't sent their ClientHello,
-and past them closes the one that has waited longest, once it has waited
-a second, to make room for the next, as the coordinator's own listener
-does for a request: connections that send nothing, however many, and
-however often opened again, keep a worker out for that second at most.
-It passes a connection that asks for the member's name on to the socket
-as TLS it can't decrypt, with what it read, at most 512 at once, which
-bounds the channels of the SSH connection it holds, closing any past
-them; once either side of one it passes on has ended, as the
-coordinator closing one that idles, the other has 5 seconds to, and then
-both are closed, so that clients that hold such connections without
-reading their end can't keep those places; it sets no bound on a
-connection both of whose sides go on, which a worker's long poll holds
-idle for as long as it waits. TLS ends at the coordinator, not at the
+the connections that haven't sent their ClientHello as the coordinator's
+own listener holds those that haven't sent a request: 1024 at most, the
+same number, and past them it closes the one that has waited longest,
+once it has waited a second, to make room for the next, and until one
+has, waits. So it takes as many new connections a second as the
+coordinator's own listener, 1024, however many send nothing, and those
+that come faster wait in the system's queue of connections to accept,
+which it empties as fast: as at the coordinator's own listener, a worker
+waits behind them, and its connection is dropped where they fill that
+queue, which takes thousands a second. Each waiting connection can hold
+up to 16 KiB of its ClientHello, 16 MiB in all. It passes a connection
+that asks for the member's name on to the socket as TLS it can't
+decrypt, with what it read, at most 2048 at once, twice what the
+coordinator's listener holds, closing any past them, so that the
+coordinator's listener, which knows which connections wait for a
+request, decides which go: it holds 1024, and closes one that has waited
+a second for each it takes past them, and the relay gives up the place
+of one whose coordinator's side has ended within a second. Once the
+client's side of one has ended, the coordinator has 5 seconds to end its
+own, and then both are closed; the relay sets no bound on a connection
+both of whose sides go on, which a worker's long poll holds idle for as
+long as it waits. Each connection it passes on is a channel of the SSH
+connection: Go's SSH client bounds them by nothing, and OpenSSH's sshd
+by 16384 to a connection, but each takes one of sshd's open files on the
+login node, where sshd's own limit of them, often 1024 under systemd,
+can bound them below the coordinator's listener's 1024: then
+connections that ask for the member's name, and send nothing, are closed
+by the coordinator only 10 seconds on, as one whose request doesn't
+come, and keep a worker out while they hold every channel sshd can open,
+as some thousand of them, opened again some 90 times a second, can. TLS ends at the coordinator, not at the
 relay, and the coordinator's replicas share one key, so the hash a
 worker is started with holds whichever replica it reaches. The relay
 holds no secret and checks no one: the coordinator's key, and the
@@ -4515,7 +4531,11 @@ answer as it passes a connection on, as one whose forwarding has ended,
 or, as it looks every 5 seconds, another socket has taken the place of
 the one it started with, as when the coordinator forwarded the member's
 socket again, which removes the old one first, it ends itself, which
-ends the holder's listener; it doesn't look at the socket otherwise,
+ends the holder's listener. That look is the best it can do: it tells
+sockets apart by their inode, which a socket made after can be given
+again, and sees nothing of a relay on another login node behind the
+same name, whose sockets directory is its own; the rule of the address
+file below is what holds then. It doesn't look at the socket otherwise,
 since a dial that would only look would reach the coordinator as a
 connection of its own. Either way, the holder forwards again, and a
 connection dialed again, by its holder or the next, starts another
@@ -4531,7 +4551,8 @@ still its own; that file, the same for every relay of the member, is how
 a scheduler's worker is started to reach the coordinator, and the worker
 reads it again before each connection it makes. Of two relays of a
 member that run at once, as such an old one and the one started after
-it, the one that started later holds the file: each writes over a file
+it, the one that started later holds the file, by the clock of the login
+node each runs on, which it writes in the file: each writes over a file
 of a relay that started before it, or that hasn't been written for three
 minutes, as one whose writer was killed, and leaves a later one's be,
 looking again each time, so that they never write over each other's for
@@ -4546,8 +4567,11 @@ its own. Each relay holds one of its connection's sessions for as long
 as it runs, besides the 8 that Meridian's other requests take, under
 sshd's default `MaxSessions`, 10: so a login node's connection runs at
 most 2 relays, and a member whose relay would be a third is refused
-(`member_setting_invalid`) rather than wait for a session that may not
-come back. Where
+(`member_setting_invalid`), as its probe says, so that placement takes
+another member of its group, rather than wait for a session that may
+not come back; and a relay's session sshd doesn't open within 30
+seconds, as one whose `MaxSessions` are taken doesn't, is an error,
+after which its holder forwards again, after a while. Where
 Meridian runs on the login node itself, it listens there in the same
 way, without SSH or a relay. A coordinator off the cluster opens no port
 on its own machine.
@@ -5888,11 +5912,19 @@ A job's time limit is its `timeout:`. There is no separate walltime:
   workers, and connect to it, but reach only the coordinator's TLS, and
   its answers to a request without a token or a credential; through a
   relay, only once their ClientHello asks for the member's name, which
-  nothing secret is, and 512 such connections at once, each closed 5
-  seconds after the coordinator's side of it ends. Connections that send
-  nothing keep a worker out of a relay for a second at most, however
-  many they are; and the coordinator's own bound on its connections
-  keeps those that do from keeping a worker out longer. They can see
+  nothing secret is: it travels in the clear in each worker's ClientHello,
+  on the cluster's network. Connections that send nothing, or that ask
+  for the member's name and then send nothing, keep a worker out of a
+  relay no more than of the coordinator's own listener: the relay holds
+  as many that send nothing as that listener does, and closes them as
+  it does, and passes on more of those that ask for the name than the
+  listener holds, so that it closes them; a flood of new connections
+  faster than a thousand a second delays a worker at either. Where the
+  login node's sshd can open fewer channels than the coordinator's
+  listener holds, as with an open-file limit of 1024, those that ask for
+  the name, and send nothing, keep a worker out while they hold every
+  channel, until the coordinator closes each 10 seconds on, as above
+  ([Connections](#connections)). They can see
   `meridian host relay` in `ps`, with nothing secret in its arguments or
   its environment; its connections from the compute nodes; and the jobs'
   names, partitions and accounts in `squeue`. They can take a port a

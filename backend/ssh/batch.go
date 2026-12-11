@@ -50,6 +50,8 @@ type Batch struct {
 	ssh *Driver
 	// fits keeps what meridian host's probes said, for fitKeep.
 	fits *fitCache
+	// relays are the keys of the relays that run on each connection.
+	relays relaySet
 }
 
 // NewBatch returns the Batch of the scheduler scheduler, slurm, whose
@@ -167,6 +169,12 @@ func request(m *backend.Member, more func(*hostproto.Request)) func(*host) (*hos
 // its own, whose Driver keeps nothing for the next, which would have the
 // scheduler estimate the job twice, each estimate taking a job's ID and
 // running the site's job_submit plugin, as a submission does.
+//
+// A member whose relay would be one more than the connection to its login
+// node runs (sshconn.MaxHeld), as one of a third relay setting there, its
+// Fit says can't run the job (relaysProblem), so that placement takes
+// another member of its group: so it does once its relay could run, as
+// one of the others has let its own go.
 func (l batchLogin) Probe(ctx context.Context, m *backend.Member, demand backend.Demand) (backend.Fit, error) {
 	t, err := l.b.target(m)
 	if err != nil {
@@ -176,7 +184,19 @@ func (l batchLogin) Probe(ctx context.Context, m *backend.Member, demand backend
 	if err != nil {
 		return backend.Fit{}, err
 	}
-	return l.b.ssh.probe(ctx, t, &hostproto.Request{Member: hm, Demand: hostproto.DemandOf(demand)}, demand.Tries, l.b.fits)
+	key, err := l.b.MemberKey(m)
+	if err != nil {
+		return backend.Fit{}, err
+	}
+	fit, err := l.b.ssh.probe(ctx, t, &hostproto.Request{Member: hm, Demand: hostproto.DemandOf(demand)}, demand.Tries, l.b.fits)
+	if err != nil || fit.Problem != nil {
+		return fit, err
+	}
+	// The probe has reached the login node: its connection is the pool's.
+	if conn, err := l.b.ssh.connect(ctx, t); err == nil && !l.b.relays.room(conn, key) {
+		return fitOf(relaysProblem(m))
+	}
+	return fit, nil
 }
 
 // PlaceJob submits the attempt's job on m's login node, through meridian

@@ -115,17 +115,27 @@ func (b *Batch) forward(ctx context.Context, t sshconn.Target, hm *backend.Membe
 		return nil, conn, err
 	}
 	// The relay's session lives as long as its listener, whatever ctx
-	// does once forward has returned.
+	// does once forward has returned; but it is opened within relayOpen,
+	// as sshd may never open one where its MaxSessions are taken, and the
+	// holder's ctx has no deadline: then it is an error, after which the
+	// holder forwards again, after a while.
 	rctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	stop := context.AfterFunc(ctx, cancel)
+	opening := time.AfterFunc(relayOpen, cancel)
 	sc, err := conn.HeldScript(rctx, helperScript(h.binary.Path, hostproto.OpRelay))
+	if !opening.Stop() && err == nil {
+		_ = sc.Close()
+		err = context.Canceled
+	}
 	if err != nil {
 		stop()
 		cancel()
-		if errors.Is(err, sshconn.ErrHeldFull) {
-			return nil, conn, problems.MemberSettingInvalid.Problem(problems.Params{"member": hm.Name, "key": "relay", "reason": "relays"})
-		}
-		if ctx.Err() == nil {
+		switch {
+		case errors.Is(err, sshconn.ErrHeldFull):
+			return nil, conn, relaysProblem(hm)
+		case ctx.Err() == nil && rctx.Err() != nil:
+			return nil, conn, &unsentError{fmt.Errorf("ssh: no session for a relay opened within %v: %w", relayOpen, err)}
+		case ctx.Err() == nil:
 			b.ssh.drop(conn, h)
 		}
 		return nil, conn, &unsentError{err}
@@ -153,9 +163,59 @@ func (b *Batch) forward(ctx context.Context, t sshconn.Target, hm *backend.Membe
 		}
 		return nil, conn, err
 	}
-	l := &relayListener{Listener: fl, sc: sc, cancel: cancel, ended: make(chan struct{})}
+	b.relays.add(conn, key)
+	l := &relayListener{Listener: fl, sc: sc, cancel: cancel, ended: make(chan struct{}), release: func() { b.relays.remove(conn, key) }}
 	go l.watch()
 	return l, conn, nil
+}
+
+// relayOpen is how long forward waits for sshd to open a relay's session.
+// It is a variable a test shortens.
+var relayOpen = 30 * time.Second
+
+// relaysProblem is the problem of the member m, whose relay would be one
+// more than its login node's connection runs (sshconn.MaxHeld).
+func relaysProblem(m *backend.Member) error {
+	return problems.MemberSettingInvalid.Problem(problems.Params{"member": m.Name, "key": "relay", "reason": "relays"})
+}
+
+// relaySet is the members' keys whose relays run on each of the pool's
+// connections, as the Batch forwards them, which Probe asks of.
+type relaySet struct {
+	mu   sync.Mutex
+	keys map[*sshconn.Conn]map[string]int
+}
+
+func (s *relaySet) add(conn *sshconn.Conn, key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.keys == nil {
+		s.keys = map[*sshconn.Conn]map[string]int{}
+	}
+	if s.keys[conn] == nil {
+		s.keys[conn] = map[string]int{}
+	}
+	s.keys[conn][key]++
+}
+
+func (s *relaySet) remove(conn *sshconn.Conn, key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.keys[conn][key]--; s.keys[conn][key] <= 0 {
+		delete(s.keys[conn], key)
+	}
+	if len(s.keys[conn]) == 0 {
+		delete(s.keys, conn)
+	}
+}
+
+// room reports whether a relay of the members whose key is key runs on
+// conn, or another can: fewer than sshconn.MaxHeld run there.
+func (s *relaySet) room(conn *sshconn.Conn, key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	keys := s.keys[conn]
+	return keys[key] > 0 || len(keys) < sshconn.MaxHeld
 }
 
 // A nopCloser closes nothing: what Connect returns, for a member whose
@@ -176,10 +236,12 @@ type relayListener struct {
 	net.Listener
 	sc     *sshconn.Script
 	cancel context.CancelFunc
-	// ended is closed once the relay has ended, which err says why.
-	ended chan struct{}
-	err   error
-	once  sync.Once
+	// ended is closed once the relay has ended, which err says why; and
+	// release is called then, once.
+	ended   chan struct{}
+	release func()
+	err     error
+	once    sync.Once
 }
 
 // watch waits for the relay to end, which it says it does with a message
@@ -202,6 +264,7 @@ func (l *relayListener) watch() {
 	close(l.ended)
 	_ = l.Listener.Close()
 	_ = l.sc.Close()
+	l.release()
 }
 
 // Accept returns the next connection the socket forwards; once the
