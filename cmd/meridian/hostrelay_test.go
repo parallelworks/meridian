@@ -27,6 +27,7 @@ import (
 	"github.com/parallelworks/meridian/backend/hostproto"
 	"github.com/parallelworks/meridian/backend/slurm"
 	"github.com/parallelworks/meridian/internal/schedtest"
+	"github.com/parallelworks/meridian/problems"
 	"github.com/parallelworks/meridian/workerapi"
 )
 
@@ -282,18 +283,22 @@ func TestHostRelayRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name string
-		r    hostproto.Request
+		name, want string
+		r          hostproto.Request
 	}{
-		{"an ssh member", hostproto.Request{Member: onHost, Relay: &hostproto.Relay{Socket: co.socket, Key: relayKey}}},
-		{"no relay", hostproto.Request{Member: onLogin}},
-		{"a key that isn't one", hostproto.Request{Member: onLogin, Relay: &hostproto.Relay{Socket: filepath.Join(filepath.Dir(co.socket), "..", "x.sock"), Key: "batch-../x"}}},
-		{"another key's socket", hostproto.Request{Member: onLogin, Relay: &hostproto.Relay{Socket: co.socket, Key: "batch-ffffffffffffffffffffffffffffffff"}}},
-		{"a socket others could put there", hostproto.Request{Member: onLogin, Relay: &hostproto.Relay{Socket: filepath.Join(open, filepath.Base(co.socket)), Key: relayKey}}},
+		{"an ssh member", "a scheduler's member's alone", hostproto.Request{Member: onHost, Relay: &hostproto.Relay{Socket: co.socket, Key: relayKey}}},
+		{"no relay", "without its socket and key", hostproto.Request{Member: onLogin}},
+		{"a key that isn't one", "a key that isn't a member's", hostproto.Request{Member: onLogin, Relay: &hostproto.Relay{Socket: filepath.Join(filepath.Dir(co.socket), "..", "x.sock"), Key: "batch-../x"}}},
+		{"another key's socket", "a socket that isn't its members'", hostproto.Request{Member: onLogin, Relay: &hostproto.Relay{Socket: co.socket, Key: "batch-ffffffffffffffffffffffffffffffff"}}},
+		{"a socket others could put there", string(problems.SSHHostDirUnusable.Code()), hostproto.Request{Member: onLogin, Relay: &hostproto.Relay{Socket: filepath.Join(open, filepath.Base(co.socket)), Key: relayKey}}},
 	} {
 		m, code := hostDo(t, env, sys, hostproto.OpRelay, tc.r)
-		if code != exitError || m.Relay != nil || m.Error == "" && m.Problem == nil {
-			t.Errorf("%s: %d, %+v", tc.name, code, m)
+		said := m.Error
+		if m.Problem != nil {
+			said = string(m.Problem.Code)
+		}
+		if code != exitError || m.Relay != nil || !strings.Contains(said, tc.want) {
+			t.Errorf("%s: %d, %+v, want %q", tc.name, code, m, tc.want)
 		}
 	}
 }

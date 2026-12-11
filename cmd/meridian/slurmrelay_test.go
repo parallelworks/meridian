@@ -85,6 +85,13 @@ func relayFile(t *testing.T, h *sshHost) (string, *workerapi.AddressFile) {
 // the binary meridian put in the login node h's cache.
 func relays(t *testing.T, h *sshHost) []int {
 	t.Helper()
+	return relaysIn(t, h.home)
+}
+
+// relaysIn returns the IDs of the processes of meridian host relay that
+// run a binary in the home home, as meridian puts it in the cache there.
+func relaysIn(t *testing.T, home string) []int {
+	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Skip("the relay's process is found in /proc")
 	}
@@ -96,7 +103,7 @@ func relays(t *testing.T, h *sshHost) []int {
 			continue
 		}
 		args := bytes.Split(bytes.TrimSuffix(data, []byte{0}), []byte{0})
-		if len(args) == 3 && strings.HasPrefix(string(args[0]), h.home+"/") && string(args[1]) == "host" && string(args[2]) == "relay" {
+		if len(args) == 3 && strings.HasPrefix(string(args[0]), home+"/") && string(args[1]) == "host" && string(args[2]) == "relay" {
 			pid, _ := strconv.Atoi(filepath.Base(filepath.Dir(p)))
 			out = append(out, pid)
 		}
@@ -196,8 +203,9 @@ func TestSlurmRelayKilled(t *testing.T) {
 }
 
 // TestSlurmRelayOutage checks a job on a login node whose connection
-// drops as its step runs: the relay ends with its session, and meridian
-// connects again, forwards the socket again, and starts another relay,
+// drops as its step runs: the relay ends with its session, as its input
+// does, and meridian connects again, forwards the socket again, and
+// starts another relay,
 // through which the worker, which went on, sends what it held; and the
 // run ends with its step's log whole.
 func TestSlurmRelayOutage(t *testing.T) {
@@ -214,6 +222,7 @@ func TestSlurmRelayOutage(t *testing.T) {
 		_, f := relayFile(t, h)
 		return f != nil && f.Nonce != before.Nonce
 	}, func() string { return cmd.stdout.String() + cmd.stderr.String() })
+	waitUntil(t, "the first relay to end with its session", func() bool { return len(relays(t, h)) == 1 })
 	h.release(t)
 	if r := endedWithin(t, cmd); r.code != exitOK || !strings.HasSuffix(r.stdout, "run 1 finished: success\n") {
 		t.Fatalf("meridian run of a job whose login node's connection dropped = %+v", r)
