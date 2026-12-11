@@ -419,9 +419,11 @@ func TestAddressFileRefused(t *testing.T) {
 }
 
 // TestTLSGroups checks that the worker offers TLS's key exchanges that the
-// coordinator takes, as the coordinator orders them, and no other, X25519
-// none, so that its handshake takes no HelloRetryRequest's round trip:
-// at an address it was given, as at one its address file names.
+// coordinator takes, and no other, X25519 none, in whatever order
+// crypto/tls gives them, which is its own; and that the handshake agrees
+// on ML-KEM with ECDH on P-256, the share the worker sends first, without
+// a HelloRetryRequest's round trip: at an address it was given, as at one
+// its address file names.
 func TestTLSGroups(t *testing.T) {
 	t.Parallel()
 	cert := otherKey(t)
@@ -470,16 +472,21 @@ func TestTLSGroups(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if conn.(*tls.Conn).ConnectionState().HelloRetryRequest {
+		cs := conn.(*tls.Conn).ConnectionState()
+		if cs.HelloRetryRequest {
 			t.Errorf("%s: the handshake took a HelloRetryRequest", name)
+		}
+		if cs.CurveID != tls.SecP256r1MLKEM768 {
+			t.Errorf("%s: the key exchange is %s, not %s", name, cs.CurveID, tls.SecP256r1MLKEM768)
 		}
 		conn.Close()
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	want := slices.Sorted(slices.Values(workerapi.TLSGroups))
 	for _, curves := range offered {
-		if !slices.Equal(curves, workerapi.TLSGroups) || slices.Contains(curves, tls.X25519) || slices.Contains(curves, tls.X25519MLKEM768) {
-			t.Errorf("the worker offered %v", curves)
+		if !slices.Equal(slices.Sorted(slices.Values(curves)), want) {
+			t.Errorf("the worker offered %v, not %v", curves, workerapi.TLSGroups)
 		}
 	}
 	if len(offered) != 2 {
