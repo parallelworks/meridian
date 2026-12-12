@@ -157,6 +157,9 @@ type Settings struct {
 	Nodes int
 	// Exclusive asks for whole nodes.
 	Exclusive bool
+	// CPUsPerTask fixes the CPUs of each of a job's tasks, or is 0: a job
+	// whose resources: declare cpu conflicts with it.
+	CPUsPerTask int
 	// GPUType is the type of GPU a job's gpu resource asks for, or "".
 	GPUType string
 	// WalltimeSeconds fixes the walltime asked for, or is 0.
@@ -805,8 +808,10 @@ func (d *Driver) offers(ctx context.Context, m *backend.Member, s *Settings, p P
 
 // conflict returns scheduler_directive_conflict for the first of m's
 // directives, its settings s's, that sets a resource r, a job's
-// resources:, declares, or nil for none: the driver's own option, which
-// the submit command reads last, would win over what the member says.
+// resources:, declares, or else member_setting_invalid, of reason cpu,
+// where s fixes the CPUs of a task and r declares cpu; or nil for none:
+// the driver's own option, which the submit command reads last, would win
+// over what the member says.
 func conflict(m *backend.Member, s *Settings, r backend.Resources) *problem.Problem {
 	declared := map[string]bool{"cpu": r.MilliCPU > 0, "memory": r.Memory > 0, "gpu": r.GPU > 0}
 	for _, d := range s.Directives {
@@ -815,6 +820,9 @@ func conflict(m *backend.Member, s *Settings, r backend.Resources) *problem.Prob
 				return problems.SchedulerDirectiveConflict.Problem(problems.Params{"member": m.Name, "directive": Said(d.Text), "resource": resource})
 			}
 		}
+	}
+	if s.CPUsPerTask > 0 && declared["cpu"] {
+		return problems.MemberSettingInvalid.Problem(problems.Params{"member": m.Name, "key": "cpus-per-task", "reason": "cpu"})
 	}
 	return nil
 }

@@ -89,7 +89,7 @@ gpu:
       resources: {cpu: 4}
     - name: other
       backend: slurm
-      settings: {partition: gpu, relay: {network: 10.1.0.0/16, ports: 60001-63000}}
+      settings: {partition: gpu, cpus-per-task: 8, relay: {network: 10.1.0.0/16, ports: 60001-63000}}
     - name: queue
       backend: pbs
       settings: {queue: workq}
@@ -109,7 +109,7 @@ local:
 			MaxWalltimeSeconds: 86400, MarginSeconds: 300, DefaultTimeoutSeconds: 90,
 		},
 		{Name: "cluster", Backend: "slurm", Resources: backend.Resources{MilliCPU: 4000}},
-		{Name: "other", Backend: "slurm", Settings: []byte(`{"partition":"gpu","relay":{"network":"10.1.0.0/16","ports":"60001-63000"}}`)},
+		{Name: "other", Backend: "slurm", Settings: []byte(`{"cpus-per-task":8,"partition":"gpu","relay":{"network":"10.1.0.0/16","ports":"60001-63000"}}`)},
 		// A backend that isn't built checks none of its settings.
 		{Name: "queue", Backend: "pbs", Settings: []byte(`{"queue":"workq"}`)},
 	}}
@@ -190,7 +190,10 @@ func TestGroupsFileRefuses(t *testing.T) {
 		// Two directives whose first 512 bytes, all a problem shows, are
 		// alike: the line is the one refused.
 		"slurm long directives": {"g:\n  members:\n    - name: a\n      backend: slurm\n      settings:\n        directives:\n          - --comment=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n          - --comment=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx y\n", problems.SchedulerDirectiveRefused, 8},
-		"slurm directives type": {"g:\n  members:\n    - name: a\n      backend: slurm\n      settings:\n        partition: debug\n        directives: --comment=x\n", problems.MemberSettingInvalid, 7},
+		// One refused beside a setting, at the directive.
+		"slurm directive beside a setting": {"g:\n  members:\n    - name: a\n      backend: slurm\n      settings:\n        cpus-per-task: 2\n        directives:\n          - --comment=x\n          - -c 4\n", problems.SchedulerDirectiveRefused, 9},
+		"slurm cpus-per-task":              {"g:\n  members:\n    - name: a\n      backend: slurm\n      settings:\n        cpus-per-task: two\n", problems.MemberSettingInvalid, 6},
+		"slurm directives type":            {"g:\n  members:\n    - name: a\n      backend: slurm\n      settings:\n        partition: debug\n        directives: --comment=x\n", problems.MemberSettingInvalid, 7},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := configDir(t, map[string]string{GroupsFile: tc.text})

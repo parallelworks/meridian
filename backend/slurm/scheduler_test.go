@@ -186,9 +186,9 @@ func TestSettings(t *testing.T) {
 			t.Errorf("host %q: %+v, %v", host, got, err)
 		}
 	}
-	got, err := s.Settings("m", jsontext.Value(`{"partition":"gpu","account":"proj","qos":"high","reservation":"r1","nodes":2,"exclusive":true,"gpu-type":"a100","walltime":"90m","host":"login1","relay":{"network":"10.1.2.3/16","ports":"60001-63000"}}`))
+	got, err := s.Settings("m", jsontext.Value(`{"partition":"gpu","account":"proj","qos":"high","reservation":"r1","nodes":2,"exclusive":true,"cpus-per-task":4,"gpu-type":"a100","walltime":"90m","host":"login1","relay":{"network":"10.1.2.3/16","ports":"60001-63000"}}`))
 	want := batch.Settings{
-		Host: "login1", Partition: "gpu", Account: "proj", QOS: "high", Reservation: "r1", Nodes: 2, Exclusive: true, GPUType: "a100", WalltimeSeconds: 5400,
+		Host: "login1", Partition: "gpu", Account: "proj", QOS: "high", Reservation: "r1", Nodes: 2, Exclusive: true, CPUsPerTask: 4, GPUType: "a100", WalltimeSeconds: 5400,
 		Relay: batch.Relay{Network: netip.MustParsePrefix("10.1.0.0/16"), FirstPort: 60001, LastPort: 63000},
 	}
 	if err != nil || !reflect.DeepEqual(*got, want) {
@@ -216,6 +216,9 @@ func TestSettings(t *testing.T) {
 		`{"walltime":99999999999}`:    {"walltime", "value"},
 		`{"nodes":"2"}`:               {"nodes", "type"},
 		`{"nodes":0}`:                 {"nodes", "value"},
+		`{"cpus-per-task":"2"}`:       {"cpus-per-task", "type"},
+		`{"cpus-per-task":1.5}`:       {"cpus-per-task", "type"},
+		`{"cpus-per-task":0}`:         {"cpus-per-task", "value"},
 		`{"account":"a\nb"}`:          {"account", "value"},
 		`{"account":""}`:              {"account", "value"},
 		`{"host":"login 1"}`:          {"host", "value"},
@@ -273,7 +276,7 @@ func TestSubmit(t *testing.T) {
 		WalltimeSeconds: 3601,
 		Resources:       backend.Resources{MilliCPU: 1500, Memory: 3<<30 + 1, GPU: 2},
 		Settings: &batch.Settings{
-			Partition: "debug", Account: "a", QOS: "q", Reservation: "r", Nodes: 2, Exclusive: true, GPUType: "a100",
+			Partition: "debug", Account: "a", QOS: "q", Reservation: "r", Nodes: 2, Exclusive: true, CPUsPerTask: 3, GPUType: "a100",
 			Directives: []batch.Directive{{Text: "-C a100", Args: []string{"--constraint=a100"}}, {Text: "--comm=x --mem=1G", Args: []string{"--comment=x", "--mem=1G"}}},
 		},
 	}
@@ -287,7 +290,7 @@ func TestSubmit(t *testing.T) {
 	want := []string{
 		"--parsable", "--no-requeue", "--export=ALL", "--job-name=meridian-a1-1", "--output=" + dir + "/out", "--chdir=" + dir,
 		"--constraint=a100", "--comment=x", "--mem=1G",
-		"--partition=debug", "--account=a", "--qos=q", "--reservation=r", "--nodes=2", "--exclusive",
+		"--partition=debug", "--account=a", "--qos=q", "--reservation=r", "--nodes=2", "--exclusive", "--cpus-per-task=3",
 		"--time=61", "--ntasks-per-node=1", "--cpus-per-task=2", "--mem=3073M", "--gres=gpu:a100:2",
 	}
 	if got := c.Calls(t, "sbatch"); len(got) != 1 || !slices.Equal(got[0], want) {

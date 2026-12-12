@@ -27,15 +27,16 @@ const maxWalltime = 366 * 24 * 60 * 60
 
 // Settings decodes a member's settings: partition, account, qos,
 // reservation and gpu-type, names as Slurm's are; host, a host's name
-// (validHost); nodes, a whole number of at least 1; exclusive, true or
-// false; walltime, a duration as a job's timeout: is written; relay, a
+// (validHost); nodes and cpus-per-task, whole numbers of at least 1;
+// exclusive, true or false; walltime, a duration as a job's timeout: is written; relay, a
 // mapping of network, a private network in CIDR notation, and ports, a port
 // or a range of them, as 60001-63000; and directives, a list of sbatch's
 // options, each as a command line gives them (directives). A key it
 // doesn't take, a value of another type, or one it can't use is
 // member_setting_invalid, of the first such key, as they sort, relay's as
 // relay.network and relay.ports; and a directive sbatch would read
-// otherwise than as an option a member can give it,
+// otherwise than as an option a member can give it, or that sets the CPUs
+// of a task beside cpus-per-task (setsCPUsPerTask),
 // scheduler_directive_refused.
 func (*Scheduler) Settings(member string, raw jsontext.Value) (*batch.Settings, error) {
 	s := new(batch.Settings)
@@ -84,6 +85,12 @@ func (*Scheduler) Settings(member string, raw jsontext.Value) (*batch.Settings, 
 			if jsonv2.Unmarshal(v, &s.Exclusive) != nil {
 				err = invalid(key, "type")
 			}
+		case "cpus-per-task":
+			if jsonv2.Unmarshal(v, &s.CPUsPerTask) != nil {
+				err = invalid(key, "type")
+			} else if s.CPUsPerTask < 1 {
+				err = invalid(key, "value")
+			}
 		case "walltime":
 			err = walltime(v, &s.WalltimeSeconds, invalid)
 		case "relay":
@@ -97,7 +104,30 @@ func (*Scheduler) Settings(member string, raw jsontext.Value) (*batch.Settings, 
 			return nil, err
 		}
 	}
+	if err := setsCPUsPerTask(member, s); err != nil {
+		return nil, err
+	}
 	return s, nil
+}
+
+// setsCPUsPerTask returns scheduler_directive_refused, of reason
+// cpus-per-task, for the first of s's directives that sets the CPUs of a
+// task, where s's cpus-per-task does: cpus-per-task, which the setting's
+// own, given after it, would override, and cpus-per-gpu, which sbatch
+// won't take beside it.
+func setsCPUsPerTask(member string, s *batch.Settings) error {
+	if s.CPUsPerTask == 0 {
+		return nil
+	}
+	for _, d := range s.Directives {
+		for _, a := range d.Args {
+			name, _, _ := strings.Cut(a, "=")
+			if name == "--cpus-per-task" || name == "--cpus-per-gpu" {
+				return problems.SchedulerDirectiveRefused.Problem(problems.Params{"member": member, "directive": batch.Said(d.Text), "option": name, "reason": "cpus-per-task"})
+			}
+		}
+	}
+	return nil
 }
 
 // directives decodes a member's directives: a list of at most

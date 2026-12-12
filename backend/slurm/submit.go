@@ -181,6 +181,9 @@ func submitArgs(job *batch.Job) []string {
 	if set.Exclusive {
 		args = append(args, "--exclusive")
 	}
+	if set.CPUsPerTask > 0 {
+		args = append(args, "--cpus-per-task="+strconv.Itoa(set.CPUsPerTask))
+	}
 	if job.WalltimeSeconds > 0 {
 		// Slurm keeps time limits in whole minutes.
 		args = append(args, "--time="+strconv.FormatInt((job.WalltimeSeconds+59)/60, 10))

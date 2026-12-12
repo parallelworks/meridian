@@ -5539,7 +5539,11 @@ alias's, in the user's `ssh_config`.
 
 **Its settings** name each as Slurm's own option does: `partition`, or
 the cluster's default; `account`, `qos` and `reservation`; `nodes`, how
-many a job asks for; `exclusive`, for whole nodes; `gpu-type`, the type
+many a job asks for; `exclusive`, for whole nodes; `cpus-per-task`, the
+CPUs of each of a job's tasks (`--cpus-per-task`), which a job that
+declares its `cpu` would set too, and so doesn't run on the member
+(`member_setting_invalid`, of reason `cpu`), as a job doesn't beside a
+directive that sets its CPUs; `gpu-type`, the type
 of GPU a job's `gpu` resource asks for; `walltime`, a time to ask for
 whatever a job's `timeout:`, written as a `timeout:` is; and `relay`, where
 its workers reach Meridian on the login node: `network`, a private
@@ -5576,7 +5580,9 @@ environment, as `--export`, which, of any value but `ALL`, copies a
 token into it; a container, or a security context; `--extra`, which 21.08 and 22.05 read as
 `--extra-node-info`; and what a setting sets, as `--partition`,
 `--nodes` and `--exclusive`, or `--oversubscribe`, `--core-spec` and
-`--thread-spec`, which make a job exclusive. One that sets a job's
+`--thread-spec`, which make a job exclusive, and, beside
+`cpus-per-task`, `--cpus-per-task`, and `--cpus-per-gpu`, which `sbatch`
+won't take beside it. One that sets a job's
 tasks, the CPUs of a task, or its memory or GPUs, as `--mem=64G`, serves
 the jobs that don't declare it in their `resources:`, and leaves the
 member out for one that does (`scheduler_directive_conflict`); one that

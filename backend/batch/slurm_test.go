@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -390,6 +391,56 @@ func TestSlurmDirectives(t *testing.T) {
 	}
 	if got := submitted(); len(got) != 1 || !slices.Equal(got[0], want) {
 		t.Errorf("sbatch's arguments are %q, want %q", got, want)
+	}
+}
+
+// TestSlurmCPUsPerTask checks a member's cpus-per-task: a job whose
+// resources: declare cpu, which it would set too, is member_setting_invalid
+// of reason cpu at Probe, before sbatch is asked anything of it, and at
+// Place; one that declares only its memory runs, and sbatch gets the
+// setting with the other settings, after the directives.
+func TestSlurmCPUsPerTask(t *testing.T) {
+	t.Parallel()
+	d, c, _ := slurmDriver(t)
+	m := &backend.Member{Name: "m", Backend: "slurm", Settings: jsontext.Value(`{"partition":"debug","cpus-per-task":4,"directives":["--ntasks=2"]}`)}
+	// asked is what sbatch was asked but its version.
+	asked := func() [][]string {
+		return slices.DeleteFunc(c.Calls(t, "sbatch"), func(args []string) bool { return args[0] == "--version" })
+	}
+	cpu := backend.Resources{MilliCPU: 1000}
+	// The directive sets the job's tasks, and so its cpu, which is said first.
+	fit, err := d.Probe(t.Context(), m, backend.Demand{Resources: cpu})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kindtest.Want(t, fit.Problem, problems.SchedulerDirectiveConflict)
+	m.Settings = jsontext.Value(`{"partition":"debug","cpus-per-task":4}`)
+	fit, err = d.Probe(t.Context(), m, backend.Demand{Resources: cpu})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kindtest.Want(t, fit.Problem, problems.MemberSettingInvalid); got.Params["key"] != "cpus-per-task" || got.Params["reason"] != "cpu" || got.Params["member"] != "m" {
+		t.Errorf("the problem's params are %v", got.Params)
+	}
+	_, err = d.Place(t.Context(), m, backend.PlaceRequest{Attempt: "a0", BootstrapToken: "t", Resources: cpu})
+	kindtest.Want(t, err, problems.MemberSettingInvalid)
+	if got := asked(); len(got) != 0 {
+		t.Errorf("sbatch was asked %q", got)
+	}
+	memory := backend.Resources{Memory: 1 << 30}
+	fit, err = d.Probe(t.Context(), m, backend.Demand{Resources: memory})
+	if err != nil || fit.Problem != nil {
+		t.Fatalf("a job that declares its memory alone: %+v, %v", fit, err)
+	}
+	if _, err := d.Place(t.Context(), m, backend.PlaceRequest{Attempt: "a1", BootstrapToken: "t", Resources: memory}); err != nil {
+		t.Fatal(err)
+	}
+	got := asked()
+	if len(got) != 2 || !slices.Contains(got[1], "--cpus-per-task=4") || slices.ContainsFunc(got[1], func(a string) bool { return strings.HasPrefix(a, "--ntasks") }) {
+		t.Errorf("sbatch was asked %q", got)
+	}
+	if i := slices.Index(got[1], "--cpus-per-task=4"); i < 0 || got[1][i-1] != "--partition=debug" || got[1][i+1] != "--mem=1024M" {
+		t.Errorf("sbatch's arguments are %q", got[1])
 	}
 }
 

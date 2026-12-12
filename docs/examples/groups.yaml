@@ -35,6 +35,11 @@
 #                as sbatch's --account, --qos and --reservation.
 #   nodes        how many nodes a job asks for.
 #   exclusive    true asks for whole nodes.
+#   cpus-per-task
+#                the CPUs of each of a job's tasks, as sbatch's
+#                --cpus-per-task: a job whose resources: ask for cpu doesn't
+#                run on the member, and a directive that sets them too, as
+#                -c 4 or --cpus-per-gpu, is refused.
 #   gpu-type     the type of GPU a job's resources: gpu asks for.
 #   walltime     a fixed time to ask for, as 4h, whatever a job's timeout:.
 #   relay        where its jobs reach Meridian on the login node: network, a
@@ -80,6 +85,7 @@ hpc:
         partition: gpu
         account: proj42
         gpu-type: a100
+        cpus-per-task: 8
         relay: {network: 10.1.0.0/16}
         directives:
           - --constraint=ib

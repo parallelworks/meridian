@@ -113,7 +113,10 @@ var (
 //     and exclusive, its opposite, oversubscribe, and core-spec and
 //     thread-spec, which make a job exclusive, as sbatch's man page says:
 //     what the member's settings give, which Meridian gives sbatch last,
-//     and keys an estimate by.
+//     and keys an estimate by. cpus-per-task, and cpus-per-gpu, which
+//     sbatch won't take beside it, are refused only beside the member's
+//     cpus-per-task (setsCPUsPerTask): without it, they serve the jobs
+//     that don't declare their cpu.
 //
 // A directive sets a job's cpu, and conflicts with a job that declares
 // it, where it sets what Meridian sets for it, the tasks of a node and
