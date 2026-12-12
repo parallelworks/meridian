@@ -4518,7 +4518,19 @@ channel opened to it, and so its reading of the whole connection, the
 workers' other connections and the sessions of `meridian host` among it.
 It holds four times as many as it holds places for, more than a relay
 passes on, and closes one past them as it comes, as the system does past
-its queue's end. Once the client's side of one has ended, the
+its queue's end. Each channel takes up to 2 MiB of what its far end
+sends before it is read, which it isn't while it waits; so the relay
+passes nothing of a connection on but its ClientHello, at most 16 KiB,
+until the coordinator has answered it, as a worker's TLS sends nothing
+more until it has, and closes one the coordinator hasn't answered within
+10 seconds, as long as a worker gives its handshake: what a client sends
+meanwhile waits in the login node's buffer of its connection, and the
+connections waiting hold some 48 MiB of the coordinator's memory at
+most. Where the listener is a TCP one, as on a scheduler's own login
+node, each connection waiting is an open file of the coordinator's,
+which the system's queue held without one: it holds a quarter of the
+process's limit on them at most, where that is fewer, and the rest of
+the coordinator keeps the rest. Once the client's side of one has ended, the
 coordinator has 5 seconds to end its own, and then both are closed; the
 relay sets no bound on a connection both of whose sides go on, which a
 worker's long poll holds idle for as long as it waits. Each connection
@@ -5310,7 +5322,11 @@ Besides those:
   which one is closed as it comes, as the system does past a TCP
   listener's queue: one that wasn't taken would hold up the whole
   connection, the host's other workers' connections and its sessions
-  among it. Only the user's own processes can connect to the socket. It
+  among it. Only the user's own processes can connect to the socket, each
+  of whose connections waiting can hold up to an SSH channel's window, 2
+  MiB, of what it sent, which nothing reads until it is taken: a relay
+  holds back what a client sends until the coordinator has answered, and
+  a host's socket, which no other user can reach, needs no such hold. It
   first removes a socket that an earlier holder
   left at the path, over which sshd's default, `StreamLocalBindUnlink no`,
   won't listen. A host whose sshd forbids forwarding Unix sockets takes
