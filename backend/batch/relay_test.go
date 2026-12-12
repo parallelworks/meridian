@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -409,6 +410,149 @@ func TestRelayCoordinatorDecides(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("a worker's connection didn't pass among connections that ask for the members' name and send nothing")
+		}
+	}
+}
+
+// clientHello returns the ClientHello a worker's TLS sends first, asking
+// for name.
+func clientHello(t *testing.T, name string) []byte {
+	t.Helper()
+	near, far := net.Pipe()
+	defer far.Close()
+	go func() {
+		defer near.Close()
+		_ = tls.Client(near, &tls.Config{MinVersion: tls.VersionTLS13, ServerName: name, InsecureSkipVerify: true}).HandshakeContext(t.Context()) //nolint:gosec // never answered
+	}()
+	head := make([]byte, 5)
+	if _, err := io.ReadFull(far, head); err != nil {
+		t.Fatal(err)
+	}
+	body := make([]byte, int(head[3])<<8|int(head[4]))
+	if _, err := io.ReadFull(far, body); err != nil {
+		t.Fatal(err)
+	}
+	return append(head, body...)
+}
+
+// TestRelayHoldsUntilAnswered checks that a relay passes nothing of a
+// client's on to the coordinator but its ClientHello until the coordinator
+// has answered, so that a connection the coordinator holds, as one it has
+// no room for yet, holds no more of the coordinator's memory than that,
+// whatever the client sends; that it passes the rest on once the
+// coordinator answers; and that a connection the coordinator doesn't
+// answer within answerWait is closed.
+func TestRelayHoldsUntilAnswered(t *testing.T) {
+	t.Parallel()
+	r := newRelayRig(t)
+	// A coordinator that reads what it is sent, and says nothing until it
+	// is told to answer.
+	_ = r.coordinator.Close()
+	_ = os.Remove(r.socket)
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", r.socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	var got atomic.Int64
+	answer := make(chan struct{})
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		go func() {
+			select {
+			case <-answer:
+				_, _ = c.Write([]byte{0x16})
+			case <-t.Context().Done():
+			}
+		}()
+		buf := make([]byte, 64<<10)
+		for {
+			n, err := c.Read(buf)
+			got.Add(int64(n))
+			if err != nil {
+				return
+			}
+		}
+	}()
+	r.serve(t.Context(), &Relayer{answerWait: time.Minute})
+	hello := clientHello(t, RelayName(r.key))
+	c, err := net.Dial("tcp", r.addresses[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	const more = 4 << 20
+	go func() {
+		_ = c.SetWriteDeadline(time.Now().Add(30 * time.Second))
+		_, _ = c.Write(append(hello, make([]byte, more)...))
+	}()
+	waitFor(t, func() bool { return got.Load() >= int64(len(hello)) })
+	time.Sleep(500 * time.Millisecond) //nolint:forbidigo // what more the relay would pass on, which nothing signals
+	if n := got.Load(); n != int64(len(hello)) {
+		t.Fatalf("the relay passed on %d bytes before the coordinator answered, of a ClientHello of %d", n, len(hello))
+	}
+	close(answer)
+	waitFor(t, func() bool { return got.Load() == int64(len(hello))+more })
+
+	// A connection the coordinator doesn't answer is closed.
+	r2 := newRelayRig(t)
+	_ = r2.coordinator.Close()
+	_ = os.Remove(r2.socket)
+	silent, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", r2.socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = silent.Close() })
+	go func() {
+		for {
+			c, err := silent.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { _ = c.Close() })
+		}
+	}()
+	r2.serve(t.Context(), &Relayer{answerWait: 300 * time.Millisecond})
+	c2, err := net.Dial("tcp", r2.addresses[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	if _, err := c2.Write(hello); err != nil {
+		t.Fatal(err)
+	}
+	_ = c2.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if _, err := c2.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Errorf("a connection the coordinator didn't answer: %v", err)
+	}
+}
+
+// TestHelloLen checks which of what a relay read with a ClientHello are
+// its records: one, or several a ClientHello is split into, with what
+// came after them left; or all, where they can't be told.
+func TestHelloLen(t *testing.T) {
+	t.Parallel()
+	hello := clientHello(t, "x.meridian.invalid")
+	msg := hello[5:]
+	record := func(b []byte) []byte { return append([]byte{22, 3, 1, byte(len(b) >> 8), byte(len(b))}, b...) }
+	split := append(record(msg[:100]), record(msg[100:])...)
+	for _, tc := range []struct {
+		name string
+		read []byte
+		want int
+	}{
+		{"alone", hello, len(hello)},
+		{"with more", append(slices.Clone(hello), 1, 2, 3), len(hello)},
+		{"split", append(slices.Clone(split), 9, 9), len(split)},
+		{"cut", hello[:len(hello)-1], len(hello) - 1},
+		{"not a handshake", []byte{23, 3, 3, 0, 1, 0}, 6},
+	} {
+		if got := helloLen(tc.read); got != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
 		}
 	}
 }

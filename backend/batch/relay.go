@@ -113,9 +113,10 @@ type Relayer struct {
 	// ClientHello yet: MaxWaiting for 0.
 	Max, MaxWaiting int
 
-	// grace, closedWait, endWait and check are waitingGrace, closedWait,
-	// endWait and socketCheck, for 0, which a test shortens.
-	grace, closedWait, endWait, check time.Duration
+	// grace, closedWait, endWait, check and answerWait are waitingGrace,
+	// closedWait, endWait, socketCheck and answerWait, for 0, which a test
+	// shortens.
+	grace, closedWait, endWait, check, answerWait time.Duration
 }
 
 // ErrCoordinatorGone is Serve's error once the socket it passes
@@ -248,7 +249,17 @@ func (r *Relayer) pass(ctx context.Context, c net.Conn, waiting *waitingSet, slo
 	defer up.Close()
 	stopUp := context.AfterFunc(ctx, func() { _ = up.Close() })
 	defer stopUp()
-	if _, err := up.Write(hello); err != nil {
+	// The ClientHello alone, of what was read with it, goes first: nothing
+	// more of the client's is passed on until the coordinator has
+	// answered (answer).
+	n := helloLen(hello)
+	if _, err := up.Write(hello[:n]); err != nil {
+		return nil
+	}
+	if !r.answer(c, up) {
+		return nil
+	}
+	if _, err := up.Write(hello[n:]); err != nil {
 		return nil
 	}
 	// ended says which side ended first: the coordinator's, true, or the
@@ -267,6 +278,68 @@ func (r *Relayer) pass(ctx context.Context, c net.Conn, waiting *waitingSet, slo
 	wg.Wait()
 	return nil
 }
+
+// answer waits for the coordinator's first bytes on up, within
+// answerWait, and passes them on to the client, c, reporting whether it
+// has: only then does the client's side copy what more the client sends.
+// A worker's TLS sends nothing between its ClientHello and the server's
+// answer, its ServerHello or a HelloRetryRequest, before which Go's TLS
+// client only reads, and sends no early data but over QUIC; but a client
+// that sends more meanwhile would have it held for it: the coordinator
+// takes each connection the SSH connection gives it at once, and holds
+// it until it has room for it, and each channel of an SSH connection
+// takes up to 2 MiB of what the far end sends before the near end reads
+// it. Held here, what a client sends waits in the system's buffer of its
+// connection, and the coordinator holds at most its ClientHello. The
+// coordinator answers as soon as it has taken the connection, and read
+// its ClientHello, which it does within its time for a request's headers;
+// a connection it hasn't answered within answerWait, as long as a worker
+// gives a handshake (workerapi.DialTimeout), has no worker waiting on it,
+// and is closed, as one ctx ends is.
+func (r *Relayer) answer(c, up net.Conn) bool {
+	_ = up.SetReadDeadline(time.Now().Add(orTime(r.answerWait, answerWait)))
+	first := make([]byte, 32<<10)
+	n, _ := up.Read(first)
+	_ = up.SetReadDeadline(time.Time{})
+	if n == 0 {
+		return false
+	}
+	_, err := c.Write(first[:n])
+	return err == nil
+}
+
+// helloLen returns how many bytes of read, what a relay read of a
+// connection as crypto/tls's parser read its ClientHello, are the
+// records of the ClientHello: those of the handshake, up to the end of
+// the one that ends the ClientHello's message; or all of them, where they
+// can't be told, which is no more than maxHello.
+func helloLen(read []byte) int {
+	const (
+		recordHeader    = 5
+		handshake       = 22
+		handshakeHeader = 4
+	)
+	var msg []byte
+	for at := 0; at+recordHeader <= len(read); {
+		if read[at] != handshake {
+			break
+		}
+		end := at + recordHeader + (int(read[at+3])<<8 | int(read[at+4]))
+		if end > len(read) {
+			break
+		}
+		msg = append(msg, read[at+recordHeader:end]...)
+		at = end
+		if len(msg) >= handshakeHeader && len(msg) >= handshakeHeader+(int(msg[1])<<16|int(msg[2])<<8|int(msg[3])) {
+			return at
+		}
+	}
+	return len(read)
+}
+
+// answerWait is how long a relay waits for the coordinator to answer a
+// connection it has passed on (Relayer.answer).
+const answerWait = workerapi.DialTimeout
 
 // copyHalf copies what from sends to to, until it ends, and then ends
 // what to is sent, as it ended: a half-close, which a worker's connection
