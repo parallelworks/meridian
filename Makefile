@@ -187,7 +187,7 @@ test-slurm: ## Run the slurm backend's tests against a real Slurm cluster, in Do
 			echo "test-slurm: of $$pkg, these skipped, which need the cluster they have:"; grep -E '^ *--- SKIP' "$$out"; status=1; \
 		fi; \
 		if [ $$status != 0 ]; then \
-			for log in slurmctld slurmd slurmdbd; do \
+			for log in slurmctld slurmd slurmdbd sshd; do \
 				echo "--- the cluster's $$log.log:"; $(DOCKER) exec "$$name" tail -n 100 "/var/log/slurm/$$log.log" 2>/dev/null; \
 			done; \
 			echo "--- the tests that failed:"; grep -E '^ *--- FAIL|^ *(panic|FAIL)' "$$out"; \

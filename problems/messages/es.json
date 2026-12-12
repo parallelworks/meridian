@@ -435,7 +435,7 @@
   "ssh_loginctl_missing": "Meridian no puede saber si {host} terminaría un worker con la sesión que lo inicia: allí se ejecuta logind, pero el PATH de allí no encuentra ningún loginctl para preguntarle.",
   "ssh_systemd_too_old": "Meridian no iniciará un worker en {host} en un scope de tu gestor de servicios: su systemd-run es de systemd {version}, y el --collect de un scope necesita systemd {minimum} o posterior.",
 
-  "member_setting_invalid": "El ajuste {key} del miembro “{member}” {reason, select, unknown {no es uno que su backend acepte} type {tiene un valor del tipo equivocado} value {tiene un valor que su backend no puede usar} partition {es más largo de lo que su partición permite} required {es necesario, porque el clúster no tiene una partición predeterminada} other {no se puede usar}}.",
+  "member_setting_invalid": "El ajuste {key} del miembro “{member}” {reason, select, unknown {no es uno que su backend acepte} type {tiene un valor del tipo equivocado} value {tiene un valor que su backend no puede usar} partition {es más largo de lo que su partición permite} required {es necesario, porque el clúster no tiene una partición predeterminada} relays {ejecutaría un tercer relay en la conexión de su nodo de acceso, donde Meridian ejecuta 2 como mucho, uno por cada ajuste relay que nombran sus miembros} other {no se puede usar}}.",
   "scheduler_partition_unknown": "El miembro “{member}” envía trabajos a la partición {partition}, que su clúster no tiene.",
   "scheduler_partition_down": "La partición {partition} del miembro “{member}” no acepta trabajos: su planificador dice que está {state}.",
   "scheduler_rejected": "El planificador rechazó el trabajo para el miembro “{member}”: {reason}.",

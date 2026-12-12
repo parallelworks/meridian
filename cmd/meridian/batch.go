@@ -531,7 +531,11 @@ func (b *batchJob) relayUnreachable(ctx context.Context, file string, hash []byt
 		cfg.ServerName = f.Name
 		dialer := tls.Dialer{Config: cfg}
 		for _, a := range f.Addresses {
-			dctx, cancel := context.WithTimeout(ctx, min(5*time.Second, max(time.Until(deadline), time.Millisecond)))
+			// As long as the worker gives each address (workerapi.DialTimeout),
+			// so that a relay the worker would reach isn't taken for one that
+			// can't be: one that holds many waiting connections can take
+			// seconds to accept the next.
+			dctx, cancel := context.WithTimeout(ctx, min(workerapi.DialTimeout, max(time.Until(deadline), time.Millisecond)))
 			conn, err := dialer.DialContext(dctx, "tcp", a)
 			cancel()
 			if err == nil {

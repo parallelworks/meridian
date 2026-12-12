@@ -469,14 +469,19 @@ func (s *Server) global(conn *ssh.ServerConn, req *ssh.Request, f *forwards, wg 
 				if err != nil {
 					return
 				}
-				payload := ssh.Marshal(struct{ Path, Reserved string }{p.Path, ""})
-				ch, reqs, err := conn.OpenChannel("forwarded-streamlocal@openssh.com", payload)
-				if err != nil {
-					_ = c.Close()
-					continue
-				}
-				go ssh.DiscardRequests(reqs)
-				wg.Go(func() { pipe(ch, c) })
+				// Each connection's channel is opened as it comes, without
+				// waiting for the client to take the last, as sshd opens
+				// them.
+				wg.Go(func() {
+					payload := ssh.Marshal(struct{ Path, Reserved string }{p.Path, ""})
+					ch, reqs, err := conn.OpenChannel("forwarded-streamlocal@openssh.com", payload)
+					if err != nil {
+						_ = c.Close()
+						return
+					}
+					go ssh.DiscardRequests(reqs)
+					pipe(ch, c)
+				})
 			}
 		})
 	case "cancel-streamlocal-forward@openssh.com":

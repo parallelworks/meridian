@@ -3,17 +3,25 @@
 package main
 
 import (
+	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/parallelworks/meridian/backend/batch"
+	backendssh "github.com/parallelworks/meridian/backend/ssh"
 	"github.com/parallelworks/meridian/cmd/meridian/internal/local"
 	"github.com/parallelworks/meridian/internal/slurmtest"
+	"github.com/parallelworks/meridian/internal/sshtest"
+	"github.com/parallelworks/meridian/workerapi"
 )
 
 // The TestSlurmLive tests run meridian run on a member of the slurm
@@ -22,8 +30,10 @@ import (
 // commands, on the PATH: each job's script runs the copy of the test
 // binary that the driver makes in the cache in the home, as meridian
 // batch, which starts it as meridian worker, which reaches the
-// coordinator at the container's private address. They run one at a
-// time: they share the cluster's one node, and some take it down.
+// coordinator at the container's private address, or, for a member whose
+// login node is reached over SSH, the container's sshd, through a relay
+// there. They run one at a time: they share the cluster's one node, and
+// some take it down.
 
 // slurmLive sets up meridian run with a group, hpc, of one member of the
 // slurm backend, on the cluster's debug partition, and returns its
@@ -264,4 +274,171 @@ func TestSlurmLiveOutOfMemory(t *testing.T) {
 		t.Errorf("the step wasn't killed:\n%s", r.stdout)
 	}
 	slurmtest.WaitState(t, id, time.Minute, "OUT_OF_MEMORY")
+}
+
+// liveLogin sets meridian run up to reach the cluster's login node over
+// SSH, as login: the container's sshd, at port 2222 of the loopback
+// interface, as the user alice, with a key the test makes and authorizes,
+// whose host key is pinned in a known_hosts of the test's, read from the
+// container's own; and has its group hpc's member, cluster, name that
+// login node (host). It returns what sets meridian run up, and the home
+// of the user on the login node, the container's alice, where meridian
+// host keeps what the cluster's nodes read.
+func liveLogin(t *testing.T, env map[string]string) (func(*cli), string) {
+	t.Helper()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := t.TempDir()
+	key, signer := sshtest.NewKeyFile(t)
+	keyFile := filepath.Join(client, "id_ecdsa")
+	if err := os.WriteFile(keyFile, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	authorized, err := os.OpenFile(filepath.Join(home, ".ssh", "authorized_keys"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = authorized.Write(ssh.MarshalAuthorizedKey(signer.PublicKey()))
+	if cerr := authorized.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := os.ReadFile("/etc/ssh/ssh_host_ecdsa_key.pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostKey, _, _, _, err := ssh.ParseAuthorizedKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := filepath.Join(client, "known_hosts")
+	if err := os.WriteFile(known, []byte(sshtest.KnownHostsLine("127.0.0.1:2222", hostKey)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(client, "config")
+	if err := os.WriteFile(config, fmt.Appendf(nil, `Host login
+  HostName 127.0.0.1
+  Port 2222
+  IdentityFile %s
+  IdentitiesOnly yes
+  IdentityAgent none
+  UserKnownHostsFile %s
+  GlobalKnownHostsFile /dev/null
+`, keyFile, known), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	groups := "hpc:\n  members:\n    - {name: cluster, backend: slurm, settings: {host: login, partition: debug}}\n"
+	if err := os.WriteFile(filepath.Join(env[local.EnvConfigDir], local.GroupsFile), []byte(groups), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return func(c *cli) { c.ssh = func(o *backendssh.Options) { o.ConfigFile = config } }, home
+}
+
+// liveRelayFile returns the address file of the relay in the home home,
+// and what it says, or "" and nil while there is none.
+func liveRelayFile(home string) (string, *workerapi.AddressFile) {
+	files, _ := filepath.Glob(filepath.Join(home, ".local", "state", "meridian", "batch", batch.RelaysDir, "batch-*.json"))
+	if len(files) == 0 {
+		return "", nil
+	}
+	f, err := workerapi.ReadAddressFile(files[0])
+	if err != nil {
+		return "", nil
+	}
+	return files[0], f
+}
+
+// TestSlurmLiveRelay checks that meridian run runs a job on the cluster
+// through its login node, reached over SSH by a real sshd: it forwards a
+// socket there, and starts meridian host relay in a session of the same
+// connection, which listens at the container's private address, and
+// writes it to the member's address file in the login node's home; the
+// job's worker, on the cluster's node, reaches the coordinator through
+// the relay, runs its step there, and the run ends in success, its log
+// whole. The relay ends with meridian run, and removes its file.
+func TestSlurmLiveRelay(t *testing.T) {
+	env, _ := slurmLive(t)
+	setUp, home := liveLogin(t, env)
+	dir := filepath.Join(home, ".local", "state", "meridian", "batch")
+	workflow := writeFile(t, "w.yaml", "jobs:\n  main:\n    runs-on: {execution-group: hpc}\n    steps:\n      - run: echo job $SLURM_JOB_ID on $(hostname)\n")
+	r := endedIn(t, startCommand(t, env, setUp, "run", workflow), 3*time.Minute, dir)
+	if r.code != exitOK || !strings.HasSuffix(r.stdout, "run 1 finished: success\n") {
+		t.Fatalf("meridian run: %+v\nthe job's output:\n%s", r, jobOutput(dir))
+	}
+	log := stepLog(t, env, "1")
+	m := jobLine.FindStringSubmatch(log)
+	if m == nil {
+		t.Fatalf("the step's log is %q", log)
+	}
+	if job := slurmtest.Scontrol(t, "--oneliner", "show", "job", m[1]); !strings.Contains(job, "JobName=meridian-") || !strings.Contains(job, "WorkDir="+dir+"/") {
+		t.Errorf("the cluster's job is %s", job)
+	}
+	waitUntil(t, "the relay to end, and its address file to go", func() bool {
+		file, _ := liveRelayFile(home)
+		return file == "" && len(relaysIn(t, home)) == 0
+	})
+}
+
+// TestSlurmLiveRelayKilled checks a job whose relay is killed as its step
+// runs: meridian forwards the socket again, and starts another relay,
+// which writes its address file again; the job's worker, which went on,
+// reaches the coordinator there, and the run ends in success, the job run
+// once.
+func TestSlurmLiveRelayKilled(t *testing.T) {
+	env, _ := slurmLive(t)
+	setUp, home := liveLogin(t, env)
+	dir := filepath.Join(home, ".local", "state", "meridian", "batch")
+	release := filepath.Join(t.TempDir(), "release")
+	workflow := writeFile(t, "w.yaml", fmt.Sprintf(`jobs:
+  main:
+    runs-on: {execution-group: hpc}
+    steps:
+      - run: |
+          echo job $SLURM_JOB_ID on $(hostname)
+          while [ ! -e %s ]; do sleep 0.1; done
+          echo done
+`, quoted(t, release)))
+	cmd := startCommand(t, env, setUp, "run", "--format", "json", workflow)
+	liveStarted(t, cmd, dir, 1)
+	file, before := liveRelayFile(home)
+	if before == nil {
+		t.Fatal("no relay's address file as the step runs")
+	}
+	for _, a := range before.Addresses {
+		if ap, err := netip.ParseAddrPort(a); err != nil || !batch.IsPrivate(ap.Addr()) {
+			t.Errorf("the relay listens at %s", a)
+		}
+	}
+	if info, err := os.Lstat(file); err != nil || info.Mode() != 0o600 {
+		t.Errorf("the address file is %v, %v", info.Mode(), err)
+	}
+	pids := relaysIn(t, home)
+	if len(pids) != 1 {
+		t.Fatalf("the relays are %v", pids)
+	}
+	if err := syscall.Kill(pids[0], syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "another relay to write its address file", func() bool {
+		_, f := liveRelayFile(home)
+		return f != nil && f.Nonce != before.Nonce
+	}, func() string { return cmd.stdout.String() + cmd.stderr.String() })
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := endedIn(t, cmd, 3*time.Minute, dir)
+	attempts, job := liveEnded(t, r.stdout)
+	if r.code != exitOK || job != "success/" || !slices.Equal(attempts, []string{"completed/"}) {
+		t.Errorf("meridian run exited %d, its attempts %v, its job %s:\n%s", r.code, attempts, job, r.stdout)
+	}
+	if log := stepLog(t, env, "1"); strings.Count(log, "done\n") != 1 || strings.Count(log, "job ") != 1 {
+		t.Errorf("the step's log is\n%s", log)
+	}
 }

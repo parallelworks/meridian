@@ -25,6 +25,17 @@ const (
 	DefaultSessions         = 8
 )
 
+// MaxHeld is how many sessions a connection holds at once for as long as
+// what runs in them lives (HeldScript), as a relay's, besides its
+// Sessions for what ends once it has answered, so that those can't keep
+// the rest from running: with DefaultSessions, sshd's default MaxSessions,
+// 10, in all.
+const MaxHeld = 2
+
+// ErrHeldFull is HeldScript's error once the connection holds MaxHeld
+// sessions already.
+var ErrHeldFull = errors.New("sshconn: the connection holds as many long-lived sessions as it may")
+
 // How long a session that sshd refused to open waits before it asks
 // again: from refusedFirst, doubling, up to refusedMost.
 const (
@@ -52,9 +63,10 @@ type Conn struct {
 	notes   []*problem.Problem
 	// timeout is how long the host has to answer a keepalive.
 	timeout time.Duration
-	// sessions has a value for each session open, and tcp for each
-	// connection to an address open (DialTCP).
+	// sessions has a value for each session open, but those held, which
+	// held has; and tcp for each connection to an address open (DialTCP).
 	sessions chan struct{}
+	held     chan struct{}
 	tcp      chan struct{}
 	// done is closed once the connection is, and err says why.
 	done     chan struct{}
@@ -65,7 +77,7 @@ type Conn struct {
 func newConn(client *ssh.Client, closers []func(), notes []*problem.Problem, interval, timeout time.Duration, sessions int) *Conn {
 	c := &Conn{
 		client: client, closers: closers, notes: notes, timeout: timeout,
-		sessions: make(chan struct{}, sessions), tcp: make(chan struct{}, MaxTCPConns), done: make(chan struct{}),
+		sessions: make(chan struct{}, sessions), held: make(chan struct{}, MaxHeld), tcp: make(chan struct{}, MaxTCPConns), done: make(chan struct{}),
 	}
 	go func() {
 		err := client.Wait()
@@ -181,7 +193,25 @@ func (c *Conn) newSession(ctx context.Context) (*Session, error) {
 	case <-c.done:
 		return nil, c.err
 	}
-	release := sync.OnceFunc(func() { <-c.sessions })
+	return c.openSession(ctx, sync.OnceFunc(func() { <-c.sessions }))
+}
+
+// newHeld opens a session, as newSession does, but in one of the
+// connection's MaxHeld places for sessions it holds for long, or, where
+// it holds as many already, fails at once with ErrHeldFull: one that
+// waited could wait for as long as they live.
+func (c *Conn) newHeld(ctx context.Context) (*Session, error) {
+	select {
+	case c.held <- struct{}{}:
+	default:
+		return nil, ErrHeldFull
+	}
+	return c.openSession(ctx, sync.OnceFunc(func() { <-c.held }))
+}
+
+// openSession opens a session in the place that release gives back, as
+// newSession says.
+func (c *Conn) openSession(ctx context.Context, release func()) (*Session, error) {
 	wait := refusedFirst
 	for {
 		s, err := c.open(ctx, release)

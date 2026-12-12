@@ -4,7 +4,9 @@
 # that a change to it needs no new image: it sets up a one-node Slurm cluster,
 # n1, as backend/slurm/testdata/capture/capture.sh does, and keeps it up
 # for the tests that make test-slurm runs in the container, as the user
-# alice. Once the cluster runs jobs, it writes /run/meridian-slurm/ready;
+# alice, with an sshd that alice alone can log in to, at port 2222 of the
+# loopback interface, as the login node of a member with a host is
+# reached. Once the cluster runs jobs, it writes /run/meridian-slurm/ready;
 # where it can't set it up, it says why, writes
 # /run/meridian-slurm/failed, and exits.
 #
@@ -192,6 +194,43 @@ EOF
     sacctmgr -i add account other Cluster=meridian Description=other Organization=meridian > /dev/null ||
     fail "can't add the cluster, its accounts and alice to accounting"
 fi
+
+# ---- sshd -------------------------------------------------------------
+# The login node a test reaches over SSH, as a member with a host has
+# Meridian reach one: sshd as root, at port 2222 of the loopback
+# interface, with a host key of the container's own (the image has none),
+# which only alice may log in to, with a key she authorizes, never a
+# password. It forwards Unix sockets, which a relay's coordinator needs,
+# as sshd does by default; AllowTcpForwarding no would refuse that too,
+# as OpenSSH holds a socket forwarded from the host to what it holds a
+# port to. Without PAM, sshd refuses an account whose password is
+# locked, as useradd leaves alice's: '*' is no password, and no lock.
+# meridian host keeps a login node's own state by its machine ID, which
+# the image leaves empty, as Docker's images do: each container makes its
+# own.
+od -An -tx1 -N16 /dev/urandom | tr -d ' \n' > /etc/machine-id || fail "can't give the container a machine ID"
+ssh-keygen -q -t ecdsa -b 256 -N '' -f /etc/ssh/ssh_host_ecdsa_key || fail "can't make sshd's host key"
+usermod -p '*' alice || fail "can't let alice log in with a key"
+mkdir -p /run/sshd
+chmod 755 /run/sshd
+cat > /etc/ssh/meridian_sshd_config << EOF
+Port 2222
+ListenAddress 127.0.0.1
+HostKey /etc/ssh/ssh_host_ecdsa_key
+PidFile /run/sshd-meridian.pid
+AllowUsers alice
+PermitRootLogin no
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+AllowStreamLocalForwarding yes
+AllowAgentForwarding no
+X11Forwarding no
+PermitTTY no
+EOF
+/usr/sbin/sshd -f /etc/ssh/meridian_sshd_config -E /var/log/slurm/sshd.log || fail "sshd didn't start"
 
 # ---- slurmctld and slurmd ---------------------------------------------
 slurmctld || fail "slurmctld didn't start"

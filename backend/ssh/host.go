@@ -149,18 +149,40 @@ func (d *Driver) call(ctx context.Context, conn *sshconn.Conn, h *host, t sshcon
 //
 // An error before the request was written is an *unsentError: nothing was
 // asked of the host.
-func call(ctx context.Context, conn *sshconn.Conn, path, host, op string, req *hostproto.Request) (_ *hostproto.Message, err error) {
+func call(ctx context.Context, conn *sshconn.Conn, path, host, op string, req *hostproto.Request) (*hostproto.Message, error) {
+	sc, err := startHelper(ctx, conn, path, op)
+	if err != nil {
+		return nil, &unsentError{err}
+	}
+	defer sc.Close()
+	return converse(ctx, sc, host, op, req, false)
+}
+
+// startHelper runs meridian host op, the binary at path on the host conn
+// reaches, as call says, and returns its script, which ends with ctx.
+func startHelper(ctx context.Context, conn *sshconn.Conn, path, op string) (*sshconn.Script, error) {
+	return conn.Script(ctx, helperScript(path, op))
+}
+
+// helperScript is the script that runs meridian host op, the binary at
+// path, as call says.
+func helperScript(path, op string) string {
+	return "unset GODEBUG; exec " + sshconn.Quote(path) + " host " + op
+}
+
+// converse writes req to sc, meridian host op on host, once it says it is
+// ready, and returns the first message it says after, as call says. Where
+// hold is set, as for relay, it leaves the helper's input open, and the
+// helper running once it has said a message that is neither a problem nor
+// an error; otherwise it closes its input once the request is written, and
+// waits for the helper to end once it has answered.
+func converse(ctx context.Context, sc *sshconn.Script, host, op string, req *hostproto.Request, hold bool) (_ *hostproto.Message, err error) {
 	sent := false
 	defer func() {
 		if err != nil && !sent {
 			err = &unsentError{err}
 		}
 	}()
-	sc, err := conn.Script(ctx, "unset GODEBUG; exec "+sshconn.Quote(path)+" host "+op)
-	if err != nil {
-		return nil, err
-	}
-	defer sc.Close()
 	failed := func(err error) (*hostproto.Message, error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -196,13 +218,18 @@ func call(ctx context.Context, conn *sshconn.Conn, path, host, op string, req *h
 	if _, err := sc.Write(append(data, '\n')); err != nil {
 		return failed(err)
 	}
-	_ = sc.CloseWrite()
+	if !hold {
+		_ = sc.CloseWrite()
+	}
 	m, err := readMessage(sc)
 	if err != nil {
 		return failed(err)
 	}
-	// It exits 2 for a problem or an error, which m says.
-	sc.Settle()
+	// It exits 2 for a problem or an error, which m says, and otherwise
+	// once it has answered, but for one that holds.
+	if !hold || m.Problem != nil || m.Error != "" {
+		sc.Settle()
+	}
 	switch {
 	case m.Problem != nil:
 		return m, m.Problem

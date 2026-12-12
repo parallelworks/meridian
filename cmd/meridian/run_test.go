@@ -41,7 +41,9 @@ const helloWorkflow = "jobs:\n  main:\n    steps:\n      - run: echo hello\n"
 // starts it so, as it starts the binary that placed a job, for a job of a
 // run that a test's meridian run coordinates; as meridian batch when a
 // fake Slurm cluster's job runs it, and as that cluster's commands
-// (schedtest); and as meridian, with its
+// (schedtest); as meridian host when a coordinator runs it so on a host
+// it put it on, as one over a real sshd does, which sets no variable of
+// the test's; and as meridian, with its
 // arguments, when a test starts it so (envMain); and as a session's
 // service, as a test's step starts it (envSessionService). Run with
 // testtiming.EnvScale, it shortens the timing of the coordinators it opens
@@ -63,7 +65,7 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "worker" && os.Getenv(hostStubEnv) != "" {
 		os.Exit(hostStub())
 	}
-	if len(os.Args) > 1 && (os.Args[1] == "worker" || os.Args[1] == "batch") || os.Getenv(envMain) == "1" {
+	if len(os.Args) > 1 && (os.Args[1] == "worker" || os.Args[1] == "batch" || os.Args[1] == "host") || os.Getenv(envMain) == "1" {
 		main()
 	}
 	// A race that a worker the tests' runs start reports, or any other

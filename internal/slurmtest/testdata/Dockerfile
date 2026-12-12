@@ -17,9 +17,11 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # over HTTPS only, and the base image has no CA certificates, so
 # ca-certificates comes first from noble's release pocket, which never
 # changes. apt checks the archive's signatures either way.
-# The key munge's package makes as it is installed goes, so that the
-# image, which CI keeps in its cache, holds none: each container makes its
-# own (entrypoint.sh).
+# The key munge's package makes as it is installed goes, and so do the
+# host keys openssh-server's makes, so that the image, which CI keeps in
+# its cache, holds none: each container makes its own (entrypoint.sh),
+# whose sshd is the login node that the tests of a member with a host
+# reach over SSH.
 ARG SNAPSHOT=20261120T000000Z
 RUN cp /etc/apt/sources.list.d/ubuntu.sources /tmp/ubuntu.sources \
  && printf '%s\n' 'Types: deb' 'URIs: http://archive.ubuntu.com/ubuntu/' 'Suites: noble' 'Components: main' \
@@ -31,8 +33,9 @@ RUN cp /etc/apt/sources.list.d/ubuntu.sources /tmp/ubuntu.sources \
  && apt-get -o Acquire::Retries=5 update --snapshot "$SNAPSHOT" \
  && apt-get -o Acquire::Retries=5 install --snapshot "$SNAPSHOT" -y --no-install-recommends \
       slurm-wlm slurmctld slurmd slurm-client slurmdbd munge mariadb-server procps sudo \
+      openssh-server openssh-client \
  && mv /tmp/ubuntu.sources /etc/apt/sources.list.d/ubuntu.sources \
  && rm -rf /var/lib/apt/lists/* \
  && dpkg-query -W -f '${Package} ${Version}\n' > /usr/share/meridian-slurm-packages.txt \
- && rm -f /etc/munge/munge.key \
+ && rm -f /etc/munge/munge.key /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub \
  && userdel --remove ubuntu

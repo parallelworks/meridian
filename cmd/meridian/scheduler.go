@@ -22,6 +22,7 @@ import (
 	"github.com/parallelworks/meridian/backend/batch"
 	localbackend "github.com/parallelworks/meridian/backend/local"
 	"github.com/parallelworks/meridian/backend/slurm"
+	backendssh "github.com/parallelworks/meridian/backend/ssh"
 	"github.com/parallelworks/meridian/cmd/meridian/internal/local"
 	"github.com/parallelworks/meridian/internal/fileid"
 	"github.com/parallelworks/meridian/internal/safepath"
@@ -34,19 +35,27 @@ import (
 // the cluster's nodes share (schedulerHome): its submissions in batch/,
 // the address files of its members' listeners in batch/relays/, runs'
 // directories in runs/, as meridian host chooses them, and the coordinator's
-// binary in the cache's bin/<hex digest>/meridian (sharedBinary). Jobs are
-// submitted with the environment of the command, but the variables the
-// user's secret variables are read from, withhold, and placements are
-// named by a key derived from the key file. A test changes the driver as
-// c.schedulers does. Its runs' directories are named by the store's ID,
-// which runs.store is set to once the coordinator has opened it.
-func slurmDriver(c *cli, keys *local.Keys, withhold []string) (*schedulerDriver, *schedulerRuns, error) {
+// binary in the cache's bin/<hex digest>/meridian (sharedBinary); and, for
+// a member whose login node is another (host), ssh's Batch, which drives
+// it through meridian host over ssh's connections, and relays its workers
+// there. Jobs are submitted with the environment of the command, but the
+// variables the user's secret variables are read from, withhold, and
+// placements are named by a key derived from the key file, the same for
+// both, so that a cluster's placement is named alike whichever way its
+// login node is reached, and is checked and cancelled as before where a
+// member that named none names it; its listener's key isn't the same, so
+// the workers running then don't reach the coordinator again, and their
+// attempts end as lost. A test changes the local driver as c.schedulers does.
+// Its runs' directories are named by the store's ID, which runs.store is
+// set to once the coordinator has opened it, as ssh's Store is for the
+// Batch's.
+func slurmDriver(c *cli, keys *local.Keys, withhold []string, ssh *backendssh.Driver) (*schedulerDriver, *schedulerRuns, error) {
 	key, err := keys.Derive("slurm names", batch.MinKeyLen)
 	if err != nil {
 		return nil, nil, err
 	}
 	sched := &slurm.Scheduler{}
-	s := &schedulerDriver{settings: sched.Settings}
+	s := &schedulerDriver{settings: sched.Settings, remote: backendssh.NewBatch(ssh, sched.Name(), key, sched.Settings)}
 	runs := new(schedulerRuns)
 	state, cache, err := schedulerHome(c.getenv)
 	if err != nil {
@@ -294,16 +303,14 @@ func copyBinary(run, dir, digest string) (fs.FileInfo, error) {
 
 // A schedulerDriver is the slurm backend's driver, which routes each
 // member by where its login node is: this machine, for a member without
-// a host, whose driver is local; or another, which it doesn't drive yet
-// (backend_not_built). backend/ssh's Batch drives such a login node
-// through meridian host, but its jobs' workers, on the cluster's compute
-// nodes, can't reach the coordinator until a relay on the login node
-// passes their connections on, which isn't built: only then are its
-// members routed to it, rather than placed where nothing of theirs could
-// run. Its EndWait then counts too.
+// a host, whose driver is local; or another, which remote, backend/ssh's
+// Batch, drives through meridian host, and whose jobs' workers, on the
+// cluster's compute nodes, reach the coordinator through a relay on the
+// login node.
 type schedulerDriver struct {
 	settings func(member string, raw jsontext.Value) (*batch.Settings, error)
 	local    *batch.Driver
+	remote   *backendssh.Batch
 	// unusable is why local can't be used, as a home that can't be told,
 	// or nil.
 	unusable error
@@ -311,14 +318,12 @@ type schedulerDriver struct {
 
 var _ backend.Forwarder = (*schedulerDriver)(nil)
 
-// of returns the driver of m's login node, or why there is none: a member
-// with a host is backend_not_built until its workers can reach the
-// coordinator through a relay on its login node, which routes it to
-// backend/ssh's Batch. A member whose settings don't decode is local's,
-// whose calls say so.
+// of returns the driver of m's login node, or why there is none: remote,
+// for a member with a host, or else local. A member whose settings don't
+// decode is local's, whose calls say so.
 func (s *schedulerDriver) of(m *backend.Member) (backend.Forwarder, error) {
 	if set, err := s.settings(m.Name, m.Settings); err == nil && set.Host != "" {
-		return nil, problems.BackendNotBuilt.Problem(problems.Params{"member": m.Name, "backend": m.Backend})
+		return s.remote, nil
 	}
 	if s.unusable != nil {
 		return nil, s.unusable
@@ -343,13 +348,18 @@ func (s *schedulerDriver) Probe(ctx context.Context, m *backend.Member, demand b
 	return fit, err
 }
 
-// EndWait is the local driver's: how long its checks can take to see how
-// a worker ended.
+// EndWait is how long a check can take to see how a worker ended: the
+// longer of the local driver's and the remote's, since the coordinator
+// asks a driver, not a member.
 func (s *schedulerDriver) EndWait() time.Duration {
-	if s.local == nil {
-		return 0
+	var wait time.Duration
+	if s.local != nil {
+		wait = s.local.EndWait()
 	}
-	return s.local.EndWait()
+	if s.remote != nil {
+		wait = max(wait, s.remote.EndWait())
+	}
+	return wait
 }
 
 var _ backend.EndWaiter = (*schedulerDriver)(nil)

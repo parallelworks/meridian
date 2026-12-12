@@ -230,7 +230,8 @@ func TestForward(t *testing.T) {
 
 // TestForwardOwnFile checks that a member's listener writes its address
 // file again, with its directory, where they are gone, but leaves one
-// another listener wrote since, and writes no more.
+// that a listener that started after it wrote since, while that one
+// writes it.
 func TestForwardOwnFile(t *testing.T) {
 	t.Parallel()
 	own := machineAddress(t)
@@ -263,16 +264,18 @@ func TestForwardOwnFile(t *testing.T) {
 		_, err := os.Lstat(e.AddressFile)
 		return err == nil
 	})
-	other := workerapi.AddressFile{Addresses: []string{"10.0.0.9:1"}, Name: "other.meridian.invalid", Updated: 1, Nonce: "0b"}
+	other := workerapi.AddressFile{
+		Addresses: []string{"10.0.0.9:1"}, Name: "other.meridian.invalid", Updated: time.Now().Unix(), Nonce: "0b",
+		Started: time.Now().Add(time.Hour).UnixNano(),
+	}
 	data, err := other.Marshal()
 	if err != nil {
 		t.Fatal(err)
 	}
 	// A write of the listener's own that read the file just before ours
-	// can land after it, and the listener then goes on: its read and its
-	// write aren't one step (touch). So the other's file is written again
-	// until it outlasts twenty of the listener's periods, as it does once
-	// the listener has read it, and written no more.
+	// can land after it: its read and its write aren't one step (touch).
+	// So the other's file is written again until it outlasts twenty of the
+	// listener's periods, as it does once the listener has read it.
 	others := func() bool {
 		got, err := os.ReadFile(e.AddressFile)
 		return err == nil && string(got) == string(data)
@@ -293,6 +296,73 @@ func TestForwardOwnFile(t *testing.T) {
 			t.Fatalf("another listener's file is %s, %v", got, err)
 		}
 	}
+}
+
+// TestListenersOfAKey checks two listeners of a key at once, as an old
+// relay whose session hasn't ended yet, and the one the coordinator
+// started after it: the newer holds the address file, and the older
+// writes it no more, but where it is gone; a write of the older one's
+// that lands after the newer one's is written over at the newer one's
+// next period, and doesn't stop it writing; and a newer one's file that
+// has gone stale, as one whose writer was killed, the older writes over.
+func TestListenersOfAKey(t *testing.T) {
+	t.Parallel()
+	own := machineAddress(t)
+	d, _ := newDriver(t, newFake())
+	d.interfaces = func() ([]netip.Prefix, error) { return []netip.Prefix{own}, nil }
+	d.timing.touch = 10 * time.Millisecond
+	const key = "batch-0123456789abcdef0123456789abcdef"
+	older, _, err := d.Listen(t.Context(), testMember, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer older.Close()
+	newer, _, err := d.Listen(t.Context(), testMember, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer newer.Close()
+	file := d.addressFile(key)
+	nonce := func() string {
+		f, err := workerapi.ReadAddressFile(file)
+		if err != nil {
+			return ""
+		}
+		return f.Nonce
+	}
+	o, n := older.(*addressListener), newer.(*addressListener)
+	holds := func(l *addressListener) func() bool {
+		return func() bool {
+			// Twenty periods in a row.
+			for range 20 {
+				if nonce() != l.f.Nonce {
+					return false
+				}
+				time.Sleep(5 * time.Millisecond) //nolint:forbidigo // half a period of the listeners'
+			}
+			return true
+		}
+	}
+	waitFor(t, holds(n))
+	if err := o.write(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, holds(n))
+	// A newer one's file that has gone stale.
+	stale := n.f
+	stale.Updated = time.Now().Add(-time.Hour).Unix()
+	stale.Nonce = "0c"
+	if err := n.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := stale.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := safepath.WriteFile(file, data); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, holds(o))
 }
 
 // TestMemberKeys checks that members that listen alike share a key, and a

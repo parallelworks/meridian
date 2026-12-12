@@ -2812,9 +2812,9 @@
   },
   "backend_not_built": {
     "title": "Backend que esta versión aún no tiene",
-    "why": "Un miembro nombra el backend que inicia workers en él: local, ssh, kubernetes, slurm o pbs. Esta versión de Meridian tiene los backends local, ssh y slurm, y el backend slurm solo para un nodo de acceso en el que se ejecuta Meridian: así que la colocación deja fuera a un miembro de otro backend, y a un miembro slurm que nombra otro nodo de acceso (host), y coloca el trabajo en otro miembro de su grupo, si lo hay.",
+    "why": "Un miembro nombra el backend que inicia workers en él: local, ssh, kubernetes, slurm o pbs. Esta versión de Meridian tiene los backends local, ssh y slurm: así que la colocación deja fuera a un miembro de otro backend, y coloca el trabajo en otro miembro de su grupo, si lo hay.",
     "fix": [
-      "Ejecuta el trabajo en un grupo con un miembro de un backend que tenga esta versión, o ejecuta Meridian en el nodo de acceso del clúster y quita el host del miembro, hasta que una versión tenga lo que el miembro necesita."
+      "Ejecuta el trabajo en un grupo con un miembro de un backend que tenga esta versión, hasta que una versión tenga lo que el miembro necesita."
     ]
   },
   "worker_binary_unsafe": {
@@ -3014,9 +3014,9 @@
   },
   "ssh_forwarding_refused": {
     "title": "Host que no reenvía un socket al coordinador",
-    "why": "Un worker en un host llega al coordinador por un socket Unix en el host, en el que sshd escucha para el coordinador, y que reenvía por su conexión SSH (streamlocal-forward@openssh.com, como hace ssh -R con la ruta de un socket). Meridian no abre ningún puerto, en ningún lado. sshd se negó: no reenvía sockets Unix, como con AllowStreamLocalForwarding no o DisableForwarding yes en sshd_config, o no pudo escuchar en la ruta.",
+    "why": "Un worker en un host llega al coordinador por un socket Unix en el host, en el que sshd escucha para el coordinador, y que reenvía por su conexión SSH (streamlocal-forward@openssh.com, como hace ssh -R con la ruta de un socket). Un miembro slurm cuyo nodo de acceso Meridian alcanza por SSH también reenvía uno allí, al que su relay pasa las conexiones de los workers del miembro. Meridian no abre ningún puerto, en ningún lado. sshd se negó: no reenvía sockets Unix, como con AllowStreamLocalForwarding no, AllowTcpForwarding no o local, que OpenSSH aplica también a un socket reenviado desde el host, o DisableForwarding yes en sshd_config, o no pudo escuchar en la ruta.",
     "fix": [
-      "Pide a los administradores del host que permitan reenviar sockets Unix: AllowStreamLocalForwarding yes, o all, en sshd_config.",
+      "Pide a los administradores del host que permitan reenviar sockets Unix: AllowStreamLocalForwarding yes, o all, y AllowTcpForwarding yes, o remote, en sshd_config.",
       "Comprueba que ssh -R <ruta>:/dev/null <host> true puede reenviar un socket allí, desde la misma máquina y como el mismo usuario."
     ]
   },
@@ -3117,10 +3117,11 @@
   },
   "member_setting_invalid": {
     "title": "Ajuste de un miembro que su backend no puede usar",
-    "why": "Un miembro del backend slurm acepta estos ajustes, en groups.yaml: partition, account, qos y reservation, como texto; nodes, un número entero de al menos 1; exclusive, true o false; gpu-type, como texto; walltime, una duración, escrita como el timeout: de un flujo de trabajo; relay, una asignación de network, una red en notación CIDR, como 10.1.0.0/16, todas cuyas direcciones son privadas, en cuyas direcciones del nodo de acceso los workers del miembro llegan al coordinador, escrita relay.network, y ports, un puerto, o un rango de ellos, como 60001-63000, en el que escucha, escrito relay.ports; y host, el nodo de acceso, al que una versión posterior llega por SSH. Una clave que no acepta, un valor de otro tipo o uno que no puede usar, como un texto con un carácter de control, se rechaza en lugar de ignorarse, para que un trabajo nunca se envíe de otra forma que como dice el miembro. El max-walltime y el walltime de un miembro no pueden ser más largos que el MaxTime de su partición, al que el planificador sometería el trabajo; y donde el clúster no tiene una partición predeterminada, el miembro debe nombrar una.",
+    "why": "Un miembro del backend slurm acepta estos ajustes, en groups.yaml: partition, account, qos y reservation, como texto; nodes, un número entero de al menos 1; exclusive, true o false; gpu-type, como texto; walltime, una duración, escrita como el timeout: de un flujo de trabajo; relay, una asignación de network, una red en notación CIDR, como 10.1.0.0/16, todas cuyas direcciones son privadas, en cuyas direcciones del nodo de acceso los workers del miembro llegan al coordinador, escrita relay.network, y ports, un puerto, o un rango de ellos, como 60001-63000, en el que escucha, escrito relay.ports; y host, el nodo de acceso, cuando no es la máquina en la que se ejecuta Meridian, al que Meridian llega por SSH: un alias de ssh, o el nombre o la dirección de un host. Una clave que no acepta, un valor de otro tipo o uno que no puede usar, como un texto con un carácter de control, se rechaza en lugar de ignorarse, para que un trabajo nunca se envíe de otra forma que como dice el miembro. El max-walltime y el walltime de un miembro no pueden ser más largos que el MaxTime de su partición, al que el planificador sometería el trabajo; y donde el clúster no tiene una partición predeterminada, el miembro debe nombrar una. Los miembros de un nodo de acceso cuyos ajustes relay difieren tienen cada uno un relay propio allí, que ocupa una de las sesiones de la conexión SSH mientras se ejecuta, además de las 8 que ocupan las demás peticiones de Meridian, por debajo del MaxSessions predeterminado de sshd, 10: así que Meridian ejecuta como mucho 2 relays en la conexión de un nodo de acceso, y un miembro cuyo relay sería un tercero se rechaza (relays).",
     "fix": [
       "Corrige el ajuste en groups.yaml, como dice el mensaje.",
-      "scontrol show partition muestra los límites de una partición y cuál es la predeterminada."
+      "scontrol show partition muestra los límites de una partición y cuál es la predeterminada.",
+      "Donde el mensaje dice que un miembro ejecutaría un tercer relay, da a los miembros de un nodo de acceso los mismos ajustes relay, o ninguno, para que compartan un relay."
     ]
   },
   "scheduler_partition_unknown": {
@@ -3185,9 +3186,9 @@
   },
   "scheduler_relay_no_address": {
     "title": "Nodo de acceso sin una dirección privada a la que lleguen sus nodos de cómputo",
-    "why": "Los nodos de cómputo de un planificador llegan al coordinador a través de su nodo de acceso, cuando Meridian se ejecuta allí: escucha allí a los workers del miembro, y escribe dónde en un archivo del home que comparten los nodos del clúster, que los workers leen. Solo escucha en las direcciones privadas del nodo de acceso, las de RFC 1918, las de RFC 6598 y las locales únicas de IPv6, de interfaces activas y en marcha, nunca en una de loopback, de enlace local o pública, para que nada fuera de las redes del propio sitio pueda llegar a él; y, donde el relay.network del miembro nombra una red, solo en las de esa red. Van primero aquellas desde las que el sistema enruta hacia el controlador del planificador, o las de su red, a la que llegan los nodos de cómputo. Este nodo de acceso no tiene ninguna, así que los trabajos del miembro nunca llegarían al coordinador, y la colocación deja fuera al miembro.",
+    "why": "Los nodos de cómputo de un planificador llegan al coordinador a través de su nodo de acceso: Meridian, cuando se ejecuta allí, o si no el relay que ejecuta allí por SSH (meridian host relay), escucha allí a los workers del miembro, y escribe dónde en un archivo del home que comparten los nodos del clúster, que los workers leen. Solo escucha en las direcciones privadas del nodo de acceso, las de RFC 1918, las de RFC 6598 y las locales únicas de IPv6, de interfaces activas y en marcha, nunca en una de loopback, de enlace local o pública, para que nada fuera de las redes del propio sitio pueda llegar a él; y, donde el relay.network del miembro nombra una red, solo en las de esa red. Van primero aquellas desde las que el sistema enruta hacia el controlador del planificador, o las de su red, a la que llegan los nodos de cómputo. Este nodo de acceso no tiene ninguna, así que los trabajos del miembro nunca llegarían al coordinador, y la colocación deja fuera al miembro.",
     "fix": [
-      "Ejecuta Meridian en un nodo de acceso que tenga una dirección privada en la red que comparten sus nodos de cómputo, como muestra ip address.",
+      "Usa un nodo de acceso que tenga una dirección privada en la red que comparten sus nodos de cómputo, como muestra ip address: ejecuta Meridian allí, o nómbralo como el host del miembro.",
       "O, donde el relay.network del miembro nombra una red, nombra una que contenga una de las direcciones privadas del nodo de acceso."
     ]
   },

@@ -101,9 +101,9 @@ const (
 )
 
 // DefaultMaxConnections is how many connections a server holds at once
-// unless Options.MaxConnections says another: far more than the workers of
-// a machine's jobs hold, each a few.
-const DefaultMaxConnections = 1024
+// unless Options.MaxConnections says another (workerapi.MaxConnections),
+// which a relay's bounds are made of.
+const DefaultMaxConnections = workerapi.MaxConnections
 
 // idleTime is how long a connection is kept between requests. A worker
 // polls for control again as soon as a poll is answered, so its
@@ -181,9 +181,12 @@ type Server struct {
 	children Children
 	peers    Peers
 	maxConns int
-	wake     func(ctx context.Context, tx *store.Tx, run, job string) error
-	log      *slog.Logger
-	polls    *polls
+	// files is the process's limit on its open files, or 0 where it isn't
+	// known (openFiles), as it was read once, as the server was made.
+	files int
+	wake  func(ctx context.Context, tx *store.Tx, run, job string) error
+	log   *slog.Logger
+	polls *polls
 	// ends are the polls for the ends of child runs the server holds.
 	ends endWaits
 	// budgets are what the server has reserved of attempts' limits on
@@ -252,6 +255,7 @@ func New(opts Options) (*Server, error) {
 	if s.maxConns <= 0 {
 		s.maxConns = DefaultMaxConnections
 	}
+	s.files = openFiles()
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
 	}
@@ -319,11 +323,44 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 // approves. A handshake has the time a request's headers have to arrive
 // in. Without cert, as for a socket the ssh backend forwards, the
 // connections are served as they come.
+//
+// It holds at most as many connections as the server's MaxConnections
+// says; but with cert, workerapi.MaxConnections at most, whatever that
+// says: a member reached over TLS is a scheduler's, whose workers can
+// reach the coordinator through a relay, whose own bounds are made of it
+// (backend/batch's MaxWaiting and MaxRelayed), and which a larger bound
+// here would undo. It takes each connection from l as soon as l has one,
+// whether or not it has room for it (memberListener), since a listener
+// forwarded over SSH, as every member's is but a scheduler's own login
+// node's, takes nothing more over its whole connection while one is
+// waiting to be taken.
 func (s *Server) ServeMember(ctx context.Context, l net.Listener, member string, cert *tls.Certificate) error {
 	if member == "" {
 		return errors.New("workerapisrv: a member's listener without its key")
 	}
-	ml := &memberListener{Listener: l, member: member, conns: newConnSet(s.maxConns, evictAfter)}
+	ml := s.memberListener(l, member, cert)
+	return s.serve(ctx, ml, ml.conns)
+}
+
+// memberListener returns the listener ServeMember serves l with, which
+// takes l's connections at once, and holds them until there is room for
+// them (memberListener).
+func (s *Server) memberListener(l net.Listener, member string, cert *tls.Certificate) *memberListener {
+	most := s.maxConns
+	if cert != nil {
+		most = min(most, workerapi.MaxConnections)
+	}
+	// Only a TCP listener's waiting connections are open files of the
+	// process's (pendingFor).
+	files := 0
+	if _, ok := l.Addr().(*net.TCPAddr); ok {
+		files = s.files
+	}
+	ml := &memberListener{
+		Listener: l, member: member, conns: newConnSet(most, evictAfter),
+		taken: make(chan net.Conn, pendingFor(most, files)), done: make(chan struct{}), closing: make(chan struct{}),
+	}
+	go ml.take()
 	if cert != nil {
 		ml.tls = &tls.Config{
 			MinVersion:       tls.VersionTLS13,
@@ -335,7 +372,7 @@ func (s *Server) ServeMember(ctx context.Context, l net.Listener, member string,
 			SessionTicketsDisabled: true,
 		}
 	}
-	return s.serve(ctx, ml, ml.conns)
+	return ml
 }
 
 // serverLog is where an HTTP server of the API says what it says of a
@@ -511,17 +548,104 @@ func (l *peerListener) Close() error {
 // A memberListener takes the connections of a member's listener, whose
 // peer is the member, and holds at most as many at once as conns does. It
 // serves TLS on each with tls, unless it is nil.
+//
+// It takes each connection from its listener as soon as the listener has
+// one (take), into taken, and only then, as the server asks for the next
+// (Accept), waits for room in conns, in the order they came: as the
+// system's queue of a TCP listener's connections waits for its Accept. A
+// listener forwarded over SSH has no such queue: one waiting to be taken
+// holds the SSH client's handling of every channel opened to it, and so
+// its reading of the whole connection, the other forwarded sockets', the
+// sessions' and the keepalives' answers among it, for as long as conns
+// has no room, which can be as long as connections come faster than it
+// makes room. taken holds pendingFor of conns' most; past them, a new one
+// is closed as it is taken, as the system drops a connection past its
+// queue's end.
 type memberListener struct {
 	net.Listener
 	member string
 	conns  *connSet
 	tls    *tls.Config
+	// taken are the connections taken from the listener, in order, and
+	// done is closed once take has ended, with err the listener's error.
+	taken chan net.Conn
+	done  chan struct{}
+	err   error
+	// closing is closed once the listener is, which ends take's wait
+	// after a failure that passes.
+	closing chan struct{}
+	once    sync.Once
+}
+
+// pendingFor is how many connections a member's listener that holds most
+// at once holds besides, waiting for room among them: four times as many,
+// as Linux's queue of a TCP listener's connections holds by default
+// (somaxconn, 4096) for the server's default MaxConnections. A relay, which
+// passes three times as many on (backend/batch's MaxRelayed), never fills
+// it: so of a scheduler's member, the relay's bound decides which
+// connections go, and the coordinator closes none for want of a place to
+// wait in. A socket the ssh backend forwards, which only the user's own
+// processes can connect to, can.
+//
+// Each connection waiting is an open file of the process's, where the
+// listener is a TCP one, as a scheduler's own login node's is, which the
+// system's queue held without one: so such a listener holds a quarter of
+// the process's limit on them, files, at most, where it is known, and the
+// rest of the coordinator keeps the rest. A forwarded connection, a
+// channel of an SSH connection, is none: a listener of them is given no
+// files (0), and so isn't held to it.
+func pendingFor(most, files int) int {
+	n := 4 * most
+	if files > 0 {
+		n = min(n, files/4)
+	}
+	return max(n, 1)
+}
+
+// take takes the listener's connections, until it fails, as once it is
+// closed, or the connection it is forwarded over ends. A failure that
+// passes, as for want of a file descriptor, it tries again after a while,
+// as http.Server does, from 5 milliseconds, doubling, to a second: one
+// that ended it would end the listener, which Accept says to the server
+// as the same error each time it asks, and the server, which takes the
+// error for one that passes, would ask for ever.
+func (l *memberListener) take() {
+	defer close(l.done)
+	var wait time.Duration
+	for {
+		c, err := l.Listener.Accept()
+		if ne, ok := errors.AsType[net.Error](err); ok && ne.Temporary() { //nolint:staticcheck // as http.Server tells the failures that pass
+			wait = min(max(2*wait, 5*time.Millisecond), time.Second)
+			select {
+			case <-time.After(wait):
+			case <-l.closing:
+			}
+			continue
+		}
+		wait = 0
+		if err != nil {
+			l.err = err
+			return
+		}
+		select {
+		case l.taken <- c:
+		default:
+			_ = c.Close()
+		}
+	}
 }
 
 func (l *memberListener) Accept() (net.Conn, error) {
-	c, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
+	var c net.Conn
+	select {
+	case c = <-l.taken:
+	case <-l.done:
+		// What was taken before the listener failed comes first.
+		select {
+		case c = <-l.taken:
+		default:
+			return nil, l.err
+		}
 	}
 	pc := &peerConn{Conn: withDeadlines(c), peer: peer{uid: -1, member: l.member}, set: l.conns}
 	if !l.conns.add(pc) {
@@ -536,10 +660,26 @@ func (l *memberListener) Accept() (net.Conn, error) {
 	return pc, nil
 }
 
-// Close closes the listener, and ends an Accept that waits for room.
+// Close closes the listener, and ends an Accept that waits for room; and,
+// once take has ended, the connections taken that wait for room.
 func (l *memberListener) Close() error {
 	l.conns.close()
-	return l.Listener.Close()
+	err := l.Listener.Close()
+	l.once.Do(func() {
+		close(l.closing)
+		go func() {
+			<-l.done
+			for {
+				select {
+				case c := <-l.taken:
+					_ = c.Close()
+				default:
+					return
+				}
+			}
+		}()
+	})
+	return err
 }
 
 // withDeadlines returns c, or, for a connection that takes no deadlines,

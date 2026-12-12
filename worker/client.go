@@ -714,8 +714,7 @@ type timing struct {
 	logPace time.Duration
 	// reread is how often, at most, the worker reads the coordinator's
 	// address file again, and dialEach how long it gives each address,
-	// TLS's handshake included, as long as a relay waits for its
-	// ClientHello.
+	// TLS's handshake included (workerapi.DialTimeout).
 	reread, dialEach time.Duration
 }
 
@@ -728,7 +727,7 @@ var defaultTiming = timing{
 	firstControl: 5 * time.Second,
 	logPace:      100 * time.Millisecond,
 	reread:       time.Second,
-	dialEach:     10 * time.Second,
+	dialEach:     workerapi.DialTimeout,
 }
 
 // backoff returns how long to wait before trying a request again after

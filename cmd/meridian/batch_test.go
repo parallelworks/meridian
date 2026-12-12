@@ -609,13 +609,16 @@ func TestBatchAllocationEnd(t *testing.T) {
 // that one that completes a TLS handshake with the coordinator's key
 // there, or at the addresses the file says once it is written again, as
 // by a listener another process took over, or whose relay is down,
-// starts it, with the address file.
+// starts it, with the address file; as does one that completes it only
+// after more than 5 seconds, within the 10 the worker gives an address
+// (workerapi.DialTimeout).
 func TestBatchRelay(t *testing.T) {
 	t.Parallel()
 	refused := "127.0.0.1:" + strconv.Itoa(porttest.Refusing(t))
 	refusedToo := "127.0.0.1:" + strconv.Itoa(porttest.Refusing(t))
 	coordinator, hash := tlsServer(t)
 	other, _ := tlsServer(t)
+	slow, slowHash := slowTLSServer(t, 7*time.Second)
 	for _, tc := range []struct {
 		name    string
 		address string
@@ -624,6 +627,10 @@ func TestBatchRelay(t *testing.T) {
 		// once it is written again, as the job waits for it.
 		moveTo  string
 		started bool
+		// wait, if it is set, is how long the relay's addresses are tried,
+		// and hash the key's, if it isn't the coordinator's.
+		wait time.Duration
+		hash string
 	}{
 		{name: "unreachable", address: refused},
 		{name: "another key", address: other},
@@ -631,6 +638,7 @@ func TestBatchRelay(t *testing.T) {
 		{name: "down", address: refused, age: 10 * time.Minute, started: true},
 		{name: "moved", address: refused, moveTo: coordinator, started: true},
 		{name: "moved, unreachable", address: refused, moveTo: refusedToo},
+		{name: "slow", address: slow, started: true, wait: 9 * time.Second, hash: slowHash},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parallel(t)
@@ -653,7 +661,14 @@ func TestBatchRelay(t *testing.T) {
 				b.sys.relayWait, last = 3*time.Second, tc.moveTo
 				time.AfterFunc(300*time.Millisecond, func() { write(tc.moveTo, 0) })
 			}
-			b.spec.Coordinator = batch.Coordinator{AddressFile: file, KeyHash: hash}
+			if tc.wait != 0 {
+				b.sys.relayWait = tc.wait
+			}
+			keyHash := hash
+			if tc.hash != "" {
+				keyHash = tc.hash
+			}
+			b.spec.Coordinator = batch.Coordinator{AddressFile: file, KeyHash: keyHash}
 			r := endedWithin(t, b.start(t))
 			_, _, exit := b.records(t)
 			if !tc.started {
@@ -682,6 +697,14 @@ func TestBatchRelay(t *testing.T) {
 // and returns its address, and its key's hash, as a spec says it.
 func tlsServer(t *testing.T) (address, hash string) {
 	t.Helper()
+	return slowTLSServer(t, 0)
+}
+
+// slowTLSServer is tlsServer, which starts each handshake only once delay
+// has passed since it accepted the connection, as a relay that holds many
+// waiting connections can take seconds to.
+func slowTLSServer(t *testing.T, delay time.Duration) (address, hash string) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -709,8 +732,15 @@ func tlsServer(t *testing.T) (address, hash string) {
 			if err != nil {
 				return
 			}
-			_ = c.(*tls.Conn).Handshake()
-			c.Close()
+			go func() {
+				defer c.Close()
+				select {
+				case <-time.After(delay):
+				case <-t.Context().Done():
+					return
+				}
+				_ = c.(*tls.Conn).HandshakeContext(t.Context())
+			}()
 		}
 	}()
 	return l.Addr().String(), "sha256:" + hex.EncodeToString(sum[:])

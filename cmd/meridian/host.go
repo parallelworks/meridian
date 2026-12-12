@@ -35,10 +35,12 @@ import (
 
 // hostAbout is what meridian host's usage says of it besides its summary.
 const hostAbout = `meridian host <operation> is the ssh backend's helper on a host: one of
-hello, probe, place, find, check, cancel, forget or status, which it does
-with the local backend, for a member of the ssh backend, or with the
-scheduler's commands, for a member of the slurm backend whose login node
-the host is, as the coordinator would on its own host. Once it has kept
+hello, probe, place, find, check, cancel, forget, status or relay, which
+it does with the local backend, for a member of the ssh backend, or with
+the scheduler's commands, for a member of the slurm backend whose login
+node the host is, as the coordinator would on its own host; relay passes
+the connections of that member's workers, on the cluster's compute nodes,
+on to the coordinator, until its standard input ends. Once it has kept
 the user's other processes out of its memory, it says it is ready on
 standard output; only then does it read the request on standard input,
 which for place carries the attempt's bootstrap token; and it writes what
@@ -237,8 +239,8 @@ func (h *hostOp) do(ctx context.Context, op string, req *hostproto.Request) host
 		return hostproto.Message{Error: fmt.Sprintf("host: a member of the backend %q, which meridian host doesn't drive", req.Member.Backend)}
 	}
 	switch op {
-	case hostproto.OpStatus:
-		return hostproto.Message{Error: "host: status is a scheduler's member's alone"}
+	case hostproto.OpStatus, hostproto.OpRelay:
+		return hostproto.Message{Error: "host: " + op + " is a scheduler's member's alone"}
 	case hostproto.OpProbe:
 		return h.probe(ctx, req)
 	case hostproto.OpPlace:

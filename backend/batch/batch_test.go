@@ -1012,22 +1012,31 @@ func TestForcedSnapshots(t *testing.T) {
 	if _, err := d.Check(t.Context(), testMember, p); err != nil {
 		t.Fatal(err)
 	}
-	took := time.Now()
+	// Each snapshot's own time: the gap counts from it, not from when a
+	// caller came.
+	at := func() time.Time {
+		d.poll.mu.Lock()
+		defer d.poll.mu.Unlock()
+		return d.poll.snap.at
+	}
 	calls := f.calls()
+	before := at()
 	for range 2 {
 		asked := time.Now()
 		if _, _, err := d.poll.status(t.Context(), "101", sub, asked); err != nil {
 			t.Fatal(err)
 		}
-		if d.poll.snap.at.Before(asked) {
+		made := at()
+		if made.Before(asked) {
 			t.Error("a forced snapshot was made before it was asked for")
 		}
+		if gap := made.Sub(before); gap < d.timing.forced {
+			t.Errorf("a forced snapshot was made %v after the one before it, less than the gap, %v", gap, d.timing.forced)
+		}
+		before = made
 	}
 	if got := f.calls() - calls; got != 2 {
 		t.Errorf("two forced snapshots asked the queue %d times", got)
-	}
-	if since := time.Since(took); since < 2*d.timing.forced {
-		t.Errorf("two forced snapshots took %v, less than twice the gap", since)
 	}
 }
 

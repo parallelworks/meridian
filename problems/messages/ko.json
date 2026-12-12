@@ -435,7 +435,7 @@
   "ssh_loginctl_missing": "Meridian은 {host}이(가) 워커를 시작한 세션과 함께 끝낼지 알 수 없습니다. 그곳에서 logind가 실행되지만, 그곳의 PATH에서 그것에 물어볼 loginctl을 찾을 수 없습니다.",
   "ssh_systemd_too_old": "Meridian은 {host}에서 서비스 관리자의 스코프에 워커를 시작하지 않습니다. 그곳의 systemd-run은 systemd {version}의 것이며, 스코프의 --collect에는 systemd {minimum} 이상이 필요합니다.",
 
-  "member_setting_invalid": "구성원 ‘{member}’의 설정 {key}은(는) {reason, select, unknown {백엔드가 받는 설정이 아닙니다} type {값의 형식이 잘못되었습니다} value {백엔드가 쓸 수 없는 값입니다} partition {파티션이 허용하는 것보다 깁니다} required {클러스터에 기본 파티션이 없으므로 필요합니다} other {쓸 수 없습니다}}.",
+  "member_setting_invalid": "구성원 ‘{member}’의 설정 {key}은(는) {reason, select, unknown {백엔드가 받는 설정이 아닙니다} type {값의 형식이 잘못되었습니다} value {백엔드가 쓸 수 없는 값입니다} partition {파티션이 허용하는 것보다 깁니다} required {클러스터에 기본 파티션이 없으므로 필요합니다} relays {로그인 노드 연결에서 세 번째 릴레이를 실행하게 됩니다. Meridian은 그곳에서 구성원이 지정하는 relay 설정마다 하나씩, 많아야 2개를 실행합니다} other {쓸 수 없습니다}}.",
   "scheduler_partition_unknown": "구성원 ‘{member}’은(는) 파티션 {partition}에 작업을 제출하는데, 그 클러스터에는 그 파티션이 없습니다.",
   "scheduler_partition_down": "구성원 ‘{member}’의 파티션 {partition}은(는) 작업을 받지 않습니다. 스케줄러에 따르면 상태가 {state}입니다.",
   "scheduler_rejected": "스케줄러가 구성원 ‘{member}’의 작업을 거부했습니다: {reason}.",

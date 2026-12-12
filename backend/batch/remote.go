@@ -225,11 +225,12 @@ func (r *Remote) probe(ctx context.Context, m *backend.Member, demand backend.De
 	return r.Login.Probe(ctx, m, demand)
 }
 
-// Connect isn't built: a member's workers on its cluster's compute nodes
-// reach the coordinator through a relay on the login node, which isn't
-// yet. The Remote is no backend.Forwarder.
+// Connect isn't the Remote's: a member's workers on its cluster's compute
+// nodes reach the coordinator through a relay on the login node, which
+// the driver that reaches the login node keeps, as a backend.Forwarder,
+// as ssh's Batch does. The Remote alone is no backend.Forwarder.
 func (r *Remote) Connect(context.Context, *backend.Member, backend.Endpoint) (backend.Endpoint, io.Closer, error) {
-	return backend.Endpoint{}, nil, errors.New("batch: a member whose login node is another machine has no way for its workers to reach the coordinator yet")
+	return backend.Endpoint{}, nil, errors.New("batch: a member whose login node is another machine reaches the coordinator through its login node's driver")
 }
 
 // Place submits a job for req's attempt on m's login node, and returns its
