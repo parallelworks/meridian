@@ -350,9 +350,15 @@ func (s *Server) memberListener(l net.Listener, member string, cert *tls.Certifi
 	if cert != nil {
 		most = min(most, workerapi.MaxConnections)
 	}
+	// Only a TCP listener's waiting connections are open files of the
+	// process's (pendingFor).
+	files := 0
+	if _, ok := l.Addr().(*net.TCPAddr); ok {
+		files = s.files
+	}
 	ml := &memberListener{
 		Listener: l, member: member, conns: newConnSet(most, evictAfter),
-		taken: make(chan net.Conn, pendingFor(most, s.files)), done: make(chan struct{}), closing: make(chan struct{}),
+		taken: make(chan net.Conn, pendingFor(most, files)), done: make(chan struct{}), closing: make(chan struct{}),
 	}
 	go ml.take()
 	if cert != nil {
@@ -583,10 +589,11 @@ type memberListener struct {
 //
 // Each connection waiting is an open file of the process's, where the
 // listener is a TCP one, as a scheduler's own login node's is, which the
-// system's queue held without one: so a member's listener holds a
-// quarter of the process's limit on them, files, at most, where it is
-// known, and the rest of the coordinator keeps the rest. A forwarded
-// connection, a channel of an SSH connection, is none.
+// system's queue held without one: so such a listener holds a quarter of
+// the process's limit on them, files, at most, where it is known, and the
+// rest of the coordinator keeps the rest. A forwarded connection, a
+// channel of an SSH connection, is none: a listener of them is given no
+// files (0), and so isn't held to it.
 func pendingFor(most, files int) int {
 	n := 4 * most
 	if files > 0 {

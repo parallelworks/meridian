@@ -298,7 +298,8 @@ func (r *Relayer) pass(ctx context.Context, c net.Conn, waiting *waitingSet, slo
 // and is closed, as one ctx ends is.
 func (r *Relayer) answer(c, up net.Conn) bool {
 	_ = up.SetReadDeadline(time.Now().Add(orTime(r.answerWait, answerWait)))
-	first := make([]byte, 32<<10)
+	// Any of the answer will do: the copy after it passes on the rest.
+	first := make([]byte, 4<<10)
 	n, _ := up.Read(first)
 	_ = up.SetReadDeadline(time.Time{})
 	if n == 0 {

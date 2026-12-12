@@ -4524,13 +4524,16 @@ passes nothing of a connection on but its ClientHello, at most 16 KiB,
 until the coordinator has answered it, as a worker's TLS sends nothing
 more until it has, and closes one the coordinator hasn't answered within
 10 seconds, as long as a worker gives its handshake: what a client sends
-meanwhile waits in the login node's buffer of its connection, and the
-connections waiting hold some 48 MiB of the coordinator's memory at
+meanwhile waits in the login node's buffer of its connection. Each
+connection waiting then holds its ClientHello, and the goroutines and
+buffers Go's SSH client keeps for a channel, some 50 KiB in all, and the
+3072 a relay passes on some 150 MiB of the coordinator's memory at
 most. Where the listener is a TCP one, as on a scheduler's own login
 node, each connection waiting is an open file of the coordinator's,
 which the system's queue held without one: it holds a quarter of the
 process's limit on them at most, where that is fewer, and the rest of
-the coordinator keeps the rest. Once the client's side of one has ended, the
+the coordinator keeps the rest; a forwarded connection is no file, and
+its listener isn't held to the limit. Once the client's side of one has ended, the
 coordinator has 5 seconds to end its own, and then both are closed; the
 relay sets no bound on a connection both of whose sides go on, which a
 worker's long poll holds idle for as long as it waits. Each connection

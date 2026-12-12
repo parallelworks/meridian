@@ -162,7 +162,7 @@ func TestMemberBounds(t *testing.T) {
 	} {
 		srv := newRig(t, rigOptions{maxConns: tc.maxConns}).server
 		workerapisrv.SetFiles(srv, 1<<20)
-		conns, pending := workerapisrv.MemberBounds(srv, tc.tls)
+		conns, pending := workerapisrv.MemberBounds(srv, tc.tls, tc.tls)
 		if conns != tc.conns || pending < conns {
 			t.Errorf("of a server of %d, with TLS %v: %d, and %d waiting", tc.maxConns, tc.tls, conns, pending)
 		}
@@ -172,8 +172,12 @@ func TestMemberBounds(t *testing.T) {
 	}
 	srv := newRig(t, rigOptions{}).server
 	workerapisrv.SetFiles(srv, 4096)
-	if _, pending := workerapisrv.MemberBounds(srv, false); pending != 1024 {
-		t.Errorf("of a process of 4096 open files, %d waiting", pending)
+	if _, pending := workerapisrv.MemberBounds(srv, true, true); pending != 1024 {
+		t.Errorf("of a TCP listener of a process of 4096 open files, %d waiting", pending)
+	}
+	// A forwarded listener's connections are channels, not open files.
+	if _, pending := workerapisrv.MemberBounds(srv, true, false); pending != 4*workerapi.MaxConnections {
+		t.Errorf("of a forwarded listener of a process of 4096 open files, %d waiting", pending)
 	}
 	for _, tc := range []struct{ most, files, want int }{
 		{1024, 0, 4096}, {1024, 1 << 20, 4096}, {1024, 4096, 1024}, {1, 2, 1},
