@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/parallelworks/meridian/internal/fileid"
 	"github.com/parallelworks/meridian/workerapi"
 )
 
@@ -211,10 +212,27 @@ func (r *Relayer) watchSocket(ctx context.Context, started fs.FileInfo) error {
 		switch {
 		case err != nil && errors.Is(err, fs.ErrNotExist):
 			return fmt.Errorf("%w: %w", ErrCoordinatorGone, err)
-		case err == nil && !os.SameFile(started, now):
+		case err == nil && !sameSocket(started, now):
 			return fmt.Errorf("%w: another socket is at %s", ErrCoordinatorGone, r.Socket)
 		}
 	}
+}
+
+// sameSocket reports whether a and b are the same socket: of the same
+// device and inode, and, where the system says them, its status last
+// changed at the same time (fileid.ID), or else, where it doesn't, of the
+// same device and inode alone (os.SameFile). A filesystem can give a
+// socket bound again at a path the inode of the one removed from it, as
+// ext4 does at once, so the inode alone can't tell the two apart; the
+// time the socket's status last changed, which a connection to it doesn't
+// change, does.
+func sameSocket(a, b fs.FileInfo) bool {
+	ia, okA := fileid.Of(a)
+	ib, okB := fileid.Of(b)
+	if okA && okB {
+		return ia == ib
+	}
+	return os.SameFile(a, b)
 }
 
 // pass passes c on, once its ClientHello names the Relayer's server, and

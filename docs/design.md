@@ -4565,9 +4565,10 @@ answer as it passes a connection on, as one whose forwarding has ended,
 or, as it looks every 5 seconds, another socket has taken the place of
 the one it started with, as when the coordinator forwarded the member's
 socket again, which removes the old one first, it ends itself, which
-ends the holder's listener. That look is the best it can do: it tells
-sockets apart by their inode, which a socket made after can be given
-again, and sees nothing of a relay on another login node behind the
+ends the holder's listener. It tells sockets apart by their inode and
+when their status last changed, since a socket made after can be given
+the inode of the one removed, as ext4 gives it at once; but it sees
+nothing of a relay on another login node behind the
 same name, whose sockets directory is its own; the rule of the address
 file below is what holds then. It doesn't look at the socket otherwise,
 since a dial that would only look would reach the coordinator as a
