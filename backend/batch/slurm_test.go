@@ -416,8 +416,8 @@ func TestSlurmCPUsPerTask(t *testing.T) {
 	kindtest.Want(t, fit.Problem, problems.SchedulerDirectiveConflict)
 	m.Settings = jsontext.Value(`{"partition":"debug","cpus-per-task":4}`)
 	fit, err = d.Probe(t.Context(), m, backend.Demand{Resources: cpu})
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || fit.Problem == nil {
+		t.Fatalf("a job that declares cpu on a member that sets cpus-per-task: %+v, %v", fit, err)
 	}
 	if got := kindtest.Want(t, fit.Problem, problems.MemberSettingInvalid); got.Params["key"] != "cpus-per-task" || got.Params["reason"] != "cpu" || got.Params["member"] != "m" {
 		t.Errorf("the problem's params are %v", got.Params)
