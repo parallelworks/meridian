@@ -225,7 +225,10 @@ func (r *Relayer) watchSocket(ctx context.Context, started fs.FileInfo) error {
 // socket bound again at a path the inode of the one removed from it, as
 // ext4 does at once, so the inode alone can't tell the two apart; the
 // time the socket's status last changed, which a connection to it doesn't
-// change, does.
+// change, does, but for one bound again within a tick of the clock the
+// system stamps it by, a few milliseconds at most, which the coordinator,
+// forwarding again after SSH's round trips and a backoff, never is; the
+// address file's rule holds then (Driver.Listen).
 func sameSocket(a, b fs.FileInfo) bool {
 	ia, okA := fileid.Of(a)
 	ib, okB := fileid.Of(b)

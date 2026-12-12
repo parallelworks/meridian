@@ -569,6 +569,10 @@ func TestRelaySocketReplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = r.coordinator.Close()
+	// The coordinator forwards a socket again only after the round trips
+	// of SSH and a backoff, never within a tick of the clock a socket's
+	// times come from (sameSocket).
+	time.Sleep(50 * time.Millisecond) //nolint:forbidigo // a socket bound again later than a tick of the system's clock
 	r.listenCoordinator(t)
 	select {
 	case err := <-done:
