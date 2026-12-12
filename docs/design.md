@@ -4100,10 +4100,20 @@ older ways to say where a job runs, and each becomes an inline group with
 one member:
 
 - **`runs-on: { environment: … }`** names a platform's scheduler
-  environment by cluster and name, with its scheduling parameters, or takes
-  it from a `compute-target` input. Only a platform's Groups resolver
-  knows its environments, so elsewhere a workflow that uses one fails to
-  compile, naming the key.
+  environment by cluster and name, with its scheduling parameters
+  (`params:`), or takes it from a `compute-target` input. Only a
+  platform's Groups resolver knows its environments, so elsewhere a
+  workflow that uses one fails to compile, naming the key
+  (`environment_unknown`). The platform looks the environment up, merges
+  the run's parameters over the environment's defaults, a null overriding
+  none, checks them against the environment's schema, and returns a group
+  of one member of its cluster's scheduler, whose longest walltime and
+  margin are the environment's policy. A Slurm environment's member's
+  settings are what `slurm.SettingsFromParams` makes of its partition and
+  those parameters, so that the platform and Meridian read them alike
+  ([The `slurm` and `pbs` backends](#the-slurm-and-pbs-backends)); a PBS
+  environment's aren't built, as `pbs` isn't. What is wrong with the
+  parameters fails the run as it is created.
 - **`ssh:`** names a host ([`ssh:` is deprecated](#ssh-is-deprecated)).
 
 ### Placement
@@ -5592,6 +5602,36 @@ member's `nodes` doesn't say. Users' `sbatch` defaults aren't taken:
 Slurm's commands run without `SBATCH_` variables, so a site that relies
 on `SBATCH_ACCOUNT` names the account in `groups.yaml`.
 
+**A platform's scheduler environment** of Slurm, which a format 1
+`runs-on: environment:` names ([Naming a group](#naming-a-group)), is a
+member whose settings `slurm.SettingsFromParams` makes, as the platform
+resolves the environment, of its partition and the run's parameters,
+merged over the environment's defaults, so that the two read them alike:
+`numNodes`, 1 by default, is `nodes`; `ntasks`, 1 by default, is a
+directive, `--ntasks`, before the environment's own, given whatever it
+is, as the platform's own script gives it, so that, as there, `sbatch`
+gives a job of fewer tasks than nodes only as many nodes as it has tasks;
+`cpusPerTask` is `cpus-per-task`; `walltime`, as Slurm's `--time` takes
+it, a number being minutes, is `walltime`; `account` and `qos` are
+theirs; `exclusive`, true by default, is `exclusive`; and
+`schedulerDirectives`, text of at most 4 KiB, each line of which starts
+with `#`, gives a directive of each `#SBATCH` line's options, up to a
+`#`, where `sbatch` stops reading such a line, even within an option, the
+other lines being comments. A job whose `resources:` declare `cpu`
+doesn't run on such a member, whose environment sets its tasks
+(`scheduler_directive_conflict`). A number is one, or text of one; a
+boolean is one, or text of one; and a null leaves a parameter out. A
+parameter it doesn't take, so that a platform whose environments gain
+one learns of it, a value it can't use, a line that doesn't start with
+`#`, and an `#SBATCH` line after spaces, which `sbatch` reads as a
+comment and the platform's script may give without them, are
+`member_setting_invalid`, of the parameter; a directive the backend
+refuses, and one that sets what a parameter does, `--ntasks` and, beside
+`cpusPerTask`, `--cpus-per-task`, are `scheduler_directive_refused`:
+the environment can't be used, rather than a parameter of it dropped or
+read otherwise than the platform reads it. A PBS environment's settings
+have no such function, as `pbs` has no backend yet.
+
 **Slurm's commands** are found on the `PATH`, and checked as the worker's
 binary is (`scheduler_command_missing`, `scheduler_command_unsafe`). Each
 runs with its arguments, never through a shell, each option in its long
@@ -5879,8 +5919,11 @@ the job is placed, and the digest is what the attempt records and runs.
 
 `resources:` says what a job needs: CPUs, memory and GPUs. A job fits a
 member that offers at least that. On Slurm and PBS, resources become
-scheduler options. Scheduler parameters of a `runs-on:`'s own, as a
-platform's environment gives, aren't built yet.
+scheduler options. A format 1 `runs-on:`'s own scheduling parameters, as
+a platform's scheduler environment gives them, are the settings of the
+member the platform makes of the environment ([Naming a
+group](#naming-a-group)), whose time limit, its `walltime`, is the
+member's fixed `walltime`, below.
 
 A job's time limit is its `timeout:`. There is no separate walltime:
 
@@ -5933,9 +5976,16 @@ A job's time limit is its `timeout:`. There is no separate walltime:
   a job asks for whatever its timeout, so that a job whose time and margin
   exceed it goes to another member. A member that allows more than its
   partition does is refused (`member_setting_invalid`).
-- **A format 1 job that sets its time limit through `runs-on:`** keeps it.
-  The compiler warns when that limit is shorter than the job's `timeout:`
-  and the margin.
+- **A format 1 job that sets its time limit through `runs-on:`**, a
+  scheduler environment's `walltime`, keeps it: it is the fixed `walltime`
+  of the member the platform makes of the environment, which the job asks
+  for whatever its `timeout:`. A job whose `timeout:` and the member's
+  margin exceed it is `walltime_exceeds_member` as it is placed, as of any
+  member, rather than given less time than it says it needs: the platform
+  refuses such a run too, and adjusts neither. A job without a `timeout:`
+  gets the walltime less the margin. The compiler doesn't warn of it: a
+  `timeout:` can be an expression, known only as the job is ready, and
+  the platform refuses such a run as it is submitted.
 
 ## Security
 

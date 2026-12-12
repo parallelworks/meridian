@@ -69,12 +69,26 @@ type Groups interface {
 	// Group returns the execution group named name, or ErrNotFound.
 	Group(ctx context.Context, name string) (*backend.Group, error)
 	// Environment returns the inline group with one member that a format 1
-	// runs-on: environment: names: a platform's scheduler environment. Only
-	// a platform knows its environments: elsewhere it returns ErrNotFound.
+	// runs-on: environment: names: a platform's scheduler environment,
+	// with the run's params:. Only a platform knows its environments:
+	// elsewhere it returns ErrNotFound. A platform looks the environment
+	// up, merges environment.Params over the environment's defaults, a
+	// null overriding none, checks them against the environment's schema,
+	// and returns a group of one member of its cluster's scheduler. A
+	// Slurm environment's is of backend slurm and isolation host, its
+	// Settings what slurm.SettingsFromParams makes of the environment's
+	// partition and the merged parameters, so that Meridian reads them as
+	// the platform does; its MaxWalltimeSeconds and MarginSeconds the
+	// environment's policy; and its DefaultTimeoutSeconds 0, so that a job
+	// without a timeout: gets the parameters' walltime less the margin. A
+	// problem SettingsFromParams returns, of the parameters, it returns as
+	// it is, which fails the run as it is created.
 	Environment(ctx context.Context, environment plan.Environment) (*backend.Group, error)
 	// ComputeTarget returns the inline group with one member that a format
 	// 1 runs-on: gives from a compute-target input. Only a platform knows
-	// its compute targets: elsewhere it returns ErrNotFound.
+	// its compute targets: elsewhere it returns ErrNotFound. A target of
+	// mode environment is a scheduler environment, whose SchedulingParams
+	// are its params:, whose group it returns as Environment does.
 	ComputeTarget(ctx context.Context, target plan.ComputeTarget) (*backend.Group, error)
 }
 
