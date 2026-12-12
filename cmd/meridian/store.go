@@ -118,7 +118,7 @@ func coordinate(ctx context.Context, c *cli, dirs local.Dirs, cfg *local.Config,
 	}
 	coord, err := coordinator.Open(ctx, coordinator.Options{
 		Database: db, Keys: keys,
-		Variables: cfg, Inputs: cfg, Groups: cfg, Env: platformEnv(user),
+		Variables: cfg, Inputs: cfg, Groups: c.groupsOf(cfg), Env: platformEnv(user),
 		Trees:       trees,
 		Drivers:     drivers,
 		Endpoint:    backend.Endpoint{Address: dirs.Socket()},
