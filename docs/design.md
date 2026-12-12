@@ -4568,9 +4568,9 @@ socket again, which removes the old one first, it ends itself, which
 ends the holder's listener. It tells sockets apart by their inode and
 when their status last changed, since a socket made after can be given
 the inode of the one removed, as ext4 gives it at once; but it sees
-nothing of a relay on another login node behind the
-same name, whose sockets directory is its own; the rule of the address
-file below is what holds then. It doesn't look at the socket otherwise,
+nothing of a relay on another login node behind the same name, whose
+sockets directory is its own; the rule of the address file below is
+what holds then. It doesn't look at the socket otherwise,
 since a dial that would only look would reach the coordinator as a
 connection of its own. Either way, the holder forwards again, and a
 connection dialed again, by its holder or the next, starts another
