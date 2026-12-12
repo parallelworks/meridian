@@ -256,6 +256,41 @@ func TestLiveAccounting(t *testing.T) {
 	}
 }
 
+// TestLiveScriptDirectives checks how sbatch reads a script's #SBATCH
+// lines, as a platform's scheduler environment gives its directives, which
+// SettingsFromParams reads as it does: each option of a line, split on
+// spaces or a tab, after #SBATCH with one or without; up to a #, even
+// within an option; and no line that starts otherwise, as # SBATCH,
+// #sbatch, or #SBATCH after spaces. A constraint no node has, which
+// sbatch refuses, shows whether it read one.
+func TestLiveScriptDirectives(t *testing.T) {
+	slurmtest.Required(t)
+	slurmtest.CancelJobs(t)
+	s := &Scheduler{}
+	for script, read := range map[string]bool{
+		"#SBATCH --comment=x --constraint=nosuch":   true,
+		"#SBATCH\t--constraint=nosuch":              true,
+		"#SBATCH--constraint=nosuch":                true,
+		"#SBATCH --comment=x # --constraint=nosuch": false,
+		"#SBATCH --comment=x#y --constraint=nosuch": false,
+		"# SBATCH --constraint=nosuch":              false,
+		"#sbatch --constraint=nosuch":               false,
+		"  #SBATCH --constraint=nosuch":             false,
+	} {
+		job := &batch.Job{
+			Name: liveName("directives"), Dir: t.TempDir(), Script: []byte("#!/bin/sh\n" + script + "\nexit 0\n"), Environ: os.Environ(),
+			WalltimeSeconds: 90, Settings: &batch.Settings{Partition: "debug"}, Cluster: slurmtest.Cluster,
+		}
+		_, err := s.Estimate(t.Context(), job)
+		if got := err != nil && strings.Contains(err.Error(), "Invalid feature specification"); got != read || err != nil && !got {
+			t.Errorf("%q: sbatch read the constraint: %v, want %v (%v)", script, got, read, err)
+		}
+	}
+	if left := slurmtest.Jobs(t); left != "" {
+		t.Errorf("Estimate submitted %s", left)
+	}
+}
+
 // TestLiveEstimate checks what Estimate reads of sbatch --test-only on
 // the idle node, a job that starts now, and that sbatch's refusal of a
 // constraint no node has is a rejection; and what Nodes reads of sinfo: n1,
