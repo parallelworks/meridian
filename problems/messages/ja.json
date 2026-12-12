@@ -435,7 +435,7 @@
   "ssh_loginctl_missing": "Meridian は、{host} がワーカーを起動したセッションとともに終了させるかどうかを判断できません。そこでは logind が動いていますが、そこの PATH には問い合わせるための loginctl が見つかりません。",
   "ssh_systemd_too_old": "Meridian は {host} でサービスマネージャーのスコープにワーカーを起動しません。そこの systemd-run は systemd {version} のもので、スコープの --collect には systemd {minimum} 以降が必要です。",
 
-  "member_setting_invalid": "メンバー「{member}」の設定 {key} は{reason, select, unknown {そのバックエンドが受け付けるものではありません} type {値の型が違います} value {バックエンドが使えない値です} partition {パーティションが許すより長くなっています} required {クラスターに既定のパーティションがないため必要です} other {使えません}}。",
+  "member_setting_invalid": "メンバー「{member}」の設定 {key} は{reason, select, unknown {そのバックエンドが受け付けるものではありません} type {値の型が違います} value {バックエンドが使えない値です} partition {パーティションが許すより長くなっています} required {クラスターに既定のパーティションがないため必要です} relays {ログインノードへの接続で 3 つ目のリレーを動かすことになります。Meridian がそこで動かすリレーは、メンバーが指定する relay の設定ごとに 1 つ、多くて 2 つです} other {使えません}}。",
   "scheduler_partition_unknown": "メンバー「{member}」はパーティション {partition} にジョブを投入しますが、そのクラスターにはそのパーティションがありません。",
   "scheduler_partition_down": "メンバー「{member}」のパーティション {partition} はジョブを受け付けません。スケジューラーによると状態は {state} です。",
   "scheduler_rejected": "スケジューラーはメンバー「{member}」のジョブを拒否しました: {reason}。",

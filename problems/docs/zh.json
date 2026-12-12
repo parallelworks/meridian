@@ -2812,9 +2812,9 @@
   },
   "backend_not_built": {
     "title": "此版本尚无的后端",
-    "why": "成员会指定在它上面启动工作进程的后端：local、ssh、kubernetes、slurm 或 pbs。此版本的 Meridian 有 local、ssh 和 slurm 后端，而 slurm 后端只适用于 Meridian 在其上运行的登录节点：因此放置时会排除使用其他后端的成员，以及指定了另一个登录节点（host）的 slurm 成员，如果其组中还有其他成员，则把作业放置到那里。",
+    "why": "成员会指定在它上面启动工作进程的后端：local、ssh、kubernetes、slurm 或 pbs。此版本的 Meridian 有 local、ssh 和 slurm 后端：因此放置时会排除使用其他后端的成员，如果其组中还有其他成员，则把作业放置到那里。",
     "fix": [
-      "在有某个版本提供该成员所需的东西之前，请在有此版本所含后端的成员的组中运行该作业，或在集群的登录节点上运行 Meridian 并去掉该成员的 host。"
+      "在有某个版本提供该成员所需的东西之前，请在有此版本所含后端的成员的组中运行该作业。"
     ]
   },
   "worker_binary_unsafe": {
@@ -3014,9 +3014,9 @@
   },
   "ssh_forwarding_refused": {
     "title": "不向协调器转发套接字的主机",
-    "why": "主机上的工作进程通过主机上的一个 Unix 套接字连到协调器：sshd 为协调器在该套接字上监听，并通过它的 SSH 连接转发（streamlocal-forward@openssh.com，就像 ssh -R 对套接字路径所做的那样）。Meridian 在任何一端都不开放端口。sshd 拒绝了：它不转发 Unix 套接字，例如 sshd_config 中设置了 AllowStreamLocalForwarding no 或 DisableForwarding yes；或者它无法在该路径上监听。",
+    "why": "主机上的工作进程通过主机上的一个 Unix 套接字连到协调器：sshd 为协调器在该套接字上监听，并通过它的 SSH 连接转发（streamlocal-forward@openssh.com，就像 ssh -R 对套接字路径所做的那样）。Meridian 通过 SSH 连接其登录节点的 slurm 成员也会在那里转发一个套接字，其中继会把该成员工作进程的连接传给它。Meridian 在任何一端都不开放端口。sshd 拒绝了：它不转发 Unix 套接字，例如 sshd_config 中设置了 AllowStreamLocalForwarding no、AllowTcpForwarding no 或 local（OpenSSH 对从主机转发的套接字也适用此项），或 DisableForwarding yes；或者它无法在该路径上监听。",
     "fix": [
-      "请主机的管理员允许转发 Unix 套接字：在 sshd_config 中设置 AllowStreamLocalForwarding yes 或 all。",
+      "请主机的管理员允许转发 Unix 套接字：在 sshd_config 中设置 AllowStreamLocalForwarding yes 或 all，以及 AllowTcpForwarding yes 或 remote。",
       "在同一台机器上以同一用户运行 ssh -R <path>:/dev/null <host> true，确认能把套接字转发到那里。"
     ]
   },
@@ -3117,10 +3117,11 @@
   },
   "member_setting_invalid": {
     "title": "其后端无法使用的成员设置",
-    "why": "slurm 后端的成员在 groups.yaml 中接受以下设置：文本形式的 partition、account、qos 和 reservation；至少为 1 的整数 nodes；true 或 false 的 exclusive；文本形式的 gpu-type；写法与工作流的 timeout: 相同的时长 walltime；relay，由 network 和 ports 组成的映射：network（写作 relay.network）是 CIDR 表示法的网络，例如 10.1.0.0/16，其所有地址都必须是私有地址，成员的工作进程通过登录节点在其中的地址连接协调器；ports（写作 relay.ports）是监听的端口或端口范围，例如 60001-63000；以及 host，即登录节点，后续版本会通过 SSH 连接它。不接受的键、类型不对的值，或无法使用的值（例如含控制字符的文本）会被拒绝而不是被忽略，这样作业就绝不会以成员所说之外的方式提交。成员的 max-walltime 和 walltime 不能超过其分区的 MaxTime，调度器会让作业受该限制约束；如果集群没有默认分区，成员必须指定一个分区。",
+    "why": "slurm 后端的成员在 groups.yaml 中接受以下设置：文本形式的 partition、account、qos 和 reservation；至少为 1 的整数 nodes；true 或 false 的 exclusive；文本形式的 gpu-type；写法与工作流的 timeout: 相同的时长 walltime；relay，由 network 和 ports 组成的映射：network（写作 relay.network）是 CIDR 表示法的网络，例如 10.1.0.0/16，其所有地址都必须是私有地址，成员的工作进程通过登录节点在其中的地址连接协调器；ports（写作 relay.ports）是监听的端口或端口范围，例如 60001-63000；以及 host，即登录节点：当它不是 Meridian 运行所在的机器时，Meridian 会通过 SSH 连接它，写作 ssh 别名，或主机的名称或地址。不接受的键、类型不对的值，或无法使用的值（例如含控制字符的文本）会被拒绝而不是被忽略，这样作业就绝不会以成员所说之外的方式提交。成员的 max-walltime 和 walltime 不能超过其分区的 MaxTime，调度器会让作业受该限制约束；如果集群没有默认分区，成员必须指定一个分区。登录节点上 relay 设置不同的成员各自在那里有自己的中继；中继运行期间会占用 SSH 连接的一个会话，独立于 Meridian 其他请求所用的 8 个，低于 sshd 默认的 MaxSessions（10）：因此 Meridian 在一个登录节点的连接上最多运行 2 个中继，其中继会成为第三个的成员会被拒绝（relays）。",
     "fix": [
       "按消息所说，修改 groups.yaml 中的设置。",
-      "scontrol show partition 会显示分区的限制，以及哪个分区是默认分区。"
+      "scontrol show partition 会显示分区的限制，以及哪个分区是默认分区。",
+      "如果消息说某个成员会运行第三个中继，请给同一登录节点的成员相同的 relay 设置，或都不设置，让它们共用一个中继。"
     ]
   },
   "scheduler_partition_unknown": {
@@ -3185,9 +3186,9 @@
   },
   "scheduler_relay_no_address": {
     "title": "没有计算节点可达的私有地址的登录节点",
-    "why": "当 Meridian 在登录节点上运行时，调度器的计算节点通过登录节点连接协调器：Meridian 在那里为成员的工作进程监听，并把监听的位置写入集群节点共享的主目录中的一个文件，工作进程会读取它。它只在登录节点已启用并在运行的接口上的私有地址上监听，即 RFC 1918 和 RFC 6598 地址以及 IPv6 唯一本地地址，绝不在环回、链路本地或公网地址上监听，这样站点自身网络之外的任何东西都无法连到它；如果成员的 relay.network 指定了一个网络，则只在该网络内的地址上监听。系统通往调度器控制器的路由所用的地址，或位于控制器所在网络中的地址排在前面，因为计算节点能到达那里。这个登录节点没有这样的地址，因此该成员的作业永远无法连到协调器，放置时会排除该成员。",
+    "why": "调度器的计算节点通过登录节点连接协调器：Meridian 在登录节点上运行时由 Meridian，否则由 Meridian 通过 SSH 在那里运行的中继（meridian host relay），在那里为成员的工作进程监听，并把监听的位置写入集群节点共享的主目录中的一个文件，工作进程会读取它。它只在登录节点已启用并在运行的接口上的私有地址上监听，即 RFC 1918 和 RFC 6598 地址以及 IPv6 唯一本地地址，绝不在环回、链路本地或公网地址上监听，这样站点自身网络之外的任何东西都无法连到它；如果成员的 relay.network 指定了一个网络，则只在该网络内的地址上监听。系统通往调度器控制器的路由所用的地址，或位于控制器所在网络中的地址排在前面，因为计算节点能到达那里。这个登录节点没有这样的地址，因此该成员的作业永远无法连到协调器，放置时会排除该成员。",
     "fix": [
-      "在一个在其计算节点共享的网络上有私有地址的登录节点上运行 Meridian，可以用 ip address 查看。",
+      "请使用在其计算节点共享的网络上有私有地址的登录节点（可用 ip address 查看）：在那里运行 Meridian，或把它指定为该成员的 host。",
       "或者，如果成员的 relay.network 指定了网络，请指定一个包含登录节点某个私有地址的网络。"
     ]
   },

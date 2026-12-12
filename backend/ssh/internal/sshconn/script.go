@@ -64,10 +64,24 @@ type Script struct {
 // that holds one, which no path can, isn't taken for another. The session
 // is closed once ctx is done, or by Close.
 func (c *Conn) Script(ctx context.Context, script string) (*Script, error) {
+	return c.script(ctx, script, c.newSession)
+}
+
+// HeldScript is Script, of a script that runs for as long as what started
+// it needs, as a relay does, in one of the connection's MaxHeld sessions
+// for those, apart from the Sessions of the scripts that end once they
+// have answered; where it holds MaxHeld already, it fails at once, with
+// ErrHeldFull.
+func (c *Conn) HeldScript(ctx context.Context, script string) (*Script, error) {
+	return c.script(ctx, script, c.newHeld)
+}
+
+// script is Script, in a session that open opens.
+func (c *Conn) script(ctx context.Context, script string, open func(context.Context) (*Session, error)) (*Script, error) {
 	if strings.ContainsRune(script, 0) {
 		return nil, errScriptNUL
 	}
-	s, err := c.newSession(ctx)
+	s, err := open(ctx)
 	if err != nil {
 		return nil, err
 	}

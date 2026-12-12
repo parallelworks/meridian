@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/jsontext"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/parallelworks/meridian/backend"
 	"github.com/parallelworks/meridian/backend/slurm"
+	backendssh "github.com/parallelworks/meridian/backend/ssh"
 	"github.com/parallelworks/meridian/cmd/meridian/internal/local"
 	"github.com/parallelworks/meridian/internal/fileid"
 	"github.com/parallelworks/meridian/internal/kindtest"
@@ -22,11 +24,13 @@ import (
 )
 
 // TestSchedulerRoutes checks that the slurm backend's driver routes a
-// member by its login node: one with a host, which a later release
-// reaches over SSH, isn't built yet, in every call; one without is this
-// machine's, as are the members whose settings don't decode, whose calls
-// say so. Where the home the cluster's nodes share can't be told, a
-// member of this machine can't run a job.
+// member by its login node: one with a host to ssh's Batch, which drives
+// it over SSH, keyed by its host and its relay, apart from members of this
+// machine, and from those whose relay listens elsewhere; one without is
+// this machine's, as are the members whose settings don't decode, whose
+// calls say so. Where the home the cluster's nodes share can't be told, a
+// member of this machine can't run a job, and one of another login node
+// still can. Its EndWait is the longer of the two's.
 func TestSchedulerRoutes(t *testing.T) {
 	parallel(t)
 	env := runEnv(t)
@@ -34,52 +38,69 @@ func TestSchedulerRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &cli{lookupEnv: func(name string) (string, bool) { v, ok := env[name]; return v, ok }}
-	d, _, err := slurmDriver(c, local.NewKeys(env[local.EnvStateDir]), nil)
+	keys := local.NewKeys(env[local.EnvStateDir])
+	sshKey, err := keys.Derive("ssh member names", backendssh.MinKeyLen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The login node is where nothing listens, so that a probe of a member
+	// of it is answered at once.
+	config := filepath.Join(t.TempDir(), "ssh_config")
+	if err := os.WriteFile(config, []byte("Host login1\n  HostName 127.0.0.1\n  Port 1\n  ConnectTimeout 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ssh := backendssh.New(backendssh.Options{Key: sshKey, ConfigFile: config})
+	defer ssh.Close()
+	d, _, err := slurmDriver(c, keys, nil, ssh)
 	if err != nil {
 		t.Fatal(err)
 	}
 	remote := &backend.Member{Name: "far", Backend: "slurm", Settings: jsontext.Value(`{"host":"login1","partition":"debug"}`)}
-	fit, err := d.Probe(t.Context(), remote, backend.Demand{})
-	if err != nil {
-		t.Fatal(err)
+	if got, err := d.of(remote); err != nil || got != backend.Forwarder(d.remote) {
+		t.Fatalf("a member with a host goes to %T, %v", got, err)
 	}
-	kindtest.Want(t, fit.Problem, problems.BackendNotBuilt)
+	farKey, err := d.MemberKey(remote)
+	if want, _ := d.remote.MemberKey(remote); err != nil || farKey != want || farKey[:6] != "batch-" {
+		t.Errorf("the key of a member of another login node is %q, %v", farKey, err)
+	}
+	for settings, same := range map[string]bool{
+		`{"host":"login1","partition":"long"}`:                            true,
+		`{"host":"login2","partition":"debug"}`:                           false,
+		`{"host":"login1","partition":"debug","relay":{"ports":"60001"}}`: false,
+	} {
+		if key, err := d.MemberKey(&backend.Member{Name: "x", Backend: "slurm", Settings: jsontext.Value(settings)}); err != nil || (key == farKey) != same {
+			t.Errorf("the key of %s is %q, %v; of %s, %q", settings, key, err, remote.Settings, farKey)
+		}
+	}
 	// A member is a batch scheduler's, on which the coordinator places no
 	// caller, whatever its login node: the driver says so, and leaves the
-	// refusal to the coordinator.
-	fit, err = d.Probe(t.Context(), remote, backend.Demand{CallsWorkflow: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if kindtest.Want(t, fit.Problem, problems.BackendNotBuilt); !fit.Batch {
+	// refusal to the coordinator, whatever the login node answers.
+	probe, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if fit, _ := d.Probe(probe, remote, backend.Demand{CallsWorkflow: true}); !fit.Batch {
 		t.Errorf("the fit of a caller on a member of another login node is %+v", fit)
 	}
-	_, err = d.Place(t.Context(), remote, backend.PlaceRequest{Attempt: "a1"})
-	kindtest.Want(t, err, problems.BackendNotBuilt)
-	_, err = d.MemberKey(remote)
-	kindtest.Want(t, err, problems.BackendNotBuilt)
-	_, err = d.Forward(t.Context(), remote)
-	kindtest.Want(t, err, problems.BackendNotBuilt)
-	_, err = d.Check(t.Context(), remote, backend.Placement{})
-	kindtest.Want(t, err, problems.BackendNotBuilt)
+	if d.EndWait() != max(d.local.EndWait(), d.remote.EndWait()) || d.EndWait() == 0 {
+		t.Errorf("EndWait is %v, of %v and %v", d.EndWait(), d.local.EndWait(), d.remote.EndWait())
+	}
 
 	here := &backend.Member{Name: "near", Backend: "slurm", Settings: jsontext.Value(`{"partition":"debug"}`)}
 	key, err := d.MemberKey(here)
-	if err != nil || key[:6] != "batch-" {
+	if err != nil || key[:6] != "batch-" || key == farKey {
 		t.Errorf("the key of a member of this machine is %q, %v", key, err)
 	}
 	if e, err := d.Endpoint(t.Context(), here); err != nil || filepath.Dir(e.AddressFile) != filepath.Join(env["HOME"], ".local", "state", "meridian", "batch", "relays") {
 		t.Errorf("the endpoint of a member of this machine is %+v, %v", e, err)
 	}
 	bad := &backend.Member{Name: "bad", Backend: "slurm", Settings: jsontext.Value(`{"host":7}`)}
-	fit, err = d.Probe(t.Context(), bad, backend.Demand{})
+	fit, err := d.Probe(t.Context(), bad, backend.Demand{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	kindtest.Want(t, fit.Problem, problems.MemberSettingInvalid)
 
 	homeless := &cli{lookupEnv: func(name string) (string, bool) { return "", false }}
-	d, _, err = slurmDriver(homeless, local.NewKeys(env[local.EnvStateDir]), nil)
+	d, _, err = slurmDriver(homeless, keys, nil, ssh)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,6 +109,9 @@ func TestSchedulerRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	kindtest.Want(t, fit.Problem, problems.HomeUnknown)
+	if got, err := d.of(remote); err != nil || got != backend.Forwarder(d.remote) {
+		t.Errorf("without a home, a member with a host goes to %T, %v", got, err)
+	}
 }
 
 // TestSchedulerHome checks where the slurm backend keeps what compute

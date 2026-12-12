@@ -3,6 +3,7 @@ package batch
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sync"
 	"time"
@@ -75,33 +77,61 @@ type nopCloser struct{}
 
 func (nopCloser) Close() error { return nil }
 
-// Forward listens for m's workers on this machine's private addresses
-// (addresses), each at the same port where it can: one of the member's
-// relay ports, or else of the scheduler's port range, or else any; and
-// writes them to m's address file, and again every timing.touch while it
-// listens, so that meridian batch can tell a listener that is up. Closing
-// the listener stops it, and removes the file if it is still the
-// listener's own. What the scheduler said of its controllers and its
-// ports is kept (listenFacts), so that a process that takes the listener
-// over while the scheduler doesn't answer, as meridian resume can, still
-// listens.
+// Forward listens for m's workers on this machine, under m's key, as
+// Listen does.
 func (d *Driver) Forward(ctx context.Context, m *backend.Member) (net.Listener, error) {
-	d.init()
-	s, err := d.settings(m)
-	if err != nil {
-		return nil, err
-	}
 	key, err := d.MemberKey(m)
 	if err != nil {
 		return nil, err
 	}
+	l, _, err := d.Listen(ctx, m, key)
+	return l, err
+}
+
+// memberKeyPattern is a member's key, as a Driver's MemberKey gives it,
+// and the ssh backend's Batch gives one of another login node's: batch-
+// and the hex of a keyed hash's 128 bits.
+var memberKeyPattern = regexp.MustCompile(`^batch-[0-9a-f]{32}$`)
+
+// ValidMemberKey reports whether key is a member's key, as MemberKey
+// gives it, which names an address file in RelaysDir, and the server's
+// name its workers' TLS asks for (RelayName).
+func ValidMemberKey(key string) bool { return memberKeyPattern.MatchString(key) }
+
+// RelayName is the server's name that the TLS of the workers of the
+// members whose key is key asks for, which nothing resolves (RFC 6761):
+// a relay tells its workers' connections from others by it.
+func RelayName(key string) string { return key + ".meridian.invalid" }
+
+// Listen listens for m's workers, the members' whose key is key, on this
+// machine's private addresses (addresses), each at the same port where it
+// can: one of the member's relay ports, or else of the scheduler's port
+// range, or else any; and writes them to the key's address file, and
+// again every timing.touch while it listens, so that meridian batch can
+// tell a listener that is up; and returns the listener, and its
+// addresses. Closing the listener stops it, and removes the file if it is
+// still the listener's own. What the scheduler said of its controllers
+// and its ports is kept (listenFacts), so that a process that takes the
+// listener over while the scheduler doesn't answer, as meridian resume
+// can, still listens. The coordinator's own Driver listens so for its
+// own login node (Forward), and meridian host relay for a coordinator
+// elsewhere, under the key that coordinator gives it.
+func (d *Driver) Listen(ctx context.Context, m *backend.Member, key string) (net.Listener, []string, error) {
+	d.init()
+	if !ValidMemberKey(key) {
+		return nil, nil, fmt.Errorf("batch: %q isn't a member's key", key)
+	}
+	s, err := d.settings(m)
+	if err != nil {
+		return nil, nil, err
+	}
 	info, err := d.listenFacts(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	addrs, err := d.addresses(ctx, m, s, info)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	first, last := s.Relay.FirstPort, s.Relay.LastPort
 	if first == 0 {
@@ -109,33 +139,31 @@ func (d *Driver) Forward(ctx context.Context, m *backend.Member) (net.Listener, 
 	}
 	ls, err := listenAll(ctx, addrs, first, last)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	file := d.addressFile(key)
 	if err := ensureDir(filepath.Dir(file)); err != nil {
 		closeAll(ls)
-		return nil, err
+		return nil, nil, err
 	}
 	nonce := make([]byte, 16)
 	_, _ = rand.Read(nonce)
-	// The name a worker's TLS asks for, which nothing resolves (RFC 6761):
-	// a relay tells its workers' connections from others by it.
 	l := &addressListener{
 		ls: ls, file: file, conns: make(chan net.Conn), done: make(chan struct{}),
-		f: workerapi.AddressFile{Name: key + ".meridian.invalid", Nonce: hex.EncodeToString(nonce)},
+		f: workerapi.AddressFile{Name: RelayName(key), Nonce: hex.EncodeToString(nonce), Started: time.Now().UnixNano()},
 	}
 	for _, x := range ls {
 		l.f.Addresses = append(l.f.Addresses, x.Addr().String())
 	}
 	if err := l.write(); err != nil {
 		closeAll(ls)
-		return nil, err
+		return nil, nil, err
 	}
 	for _, x := range ls {
 		go l.accept(x)
 	}
 	l.touching.Go(func() { l.touch(d.timing.touch) })
-	return l, nil
+	return l, slices.Clone(l.f.Addresses), nil
 }
 
 // addressFile is the address file of the listener of the members whose
@@ -149,15 +177,25 @@ func (d *Driver) addressFile(key string) string {
 // name, which no member's key is, and a keyed hash of its config and this
 // machine's name and ID (machineid), which it knows without asking the
 // controller, so that the login nodes of two clusters that share a home
-// keep their own, even ones of the same name.
+// keep their own, even ones of the same name. A Driver without a key, as
+// meridian host's, which a relay listens with, names it by their SHA-256
+// hash: the file is in a directory only the user can open, and says what
+// it names in the clear anyway.
 func (d *Driver) factsFile() (string, error) {
 	host, _ := os.Hostname()
 	// An ID that can't be read is left out, as one that isn't there is:
 	// the name still keeps most apart.
 	id, _ := machineid.Of(machineid.Files)
-	h, err := d.hash("facts\x00" + d.Scheduler.Config() + "\x00" + host + "\x00" + id)
-	if err != nil {
-		return "", err
+	what := "facts\x00" + d.Scheduler.Config() + "\x00" + host + "\x00" + id
+	var h string
+	if d.Key == nil {
+		sum := sha256.Sum256([]byte(what))
+		h = hex.EncodeToString(sum[:16])
+	} else {
+		var err error
+		if h, err = d.hash(what); err != nil {
+			return "", err
+		}
 	}
 	return filepath.Join(d.Dir, RelaysDir, d.Scheduler.Name()+"-"+h+".json"), nil
 }
@@ -482,15 +520,19 @@ func (l *addressListener) accept(x net.Listener) {
 }
 
 // touch writes the address file again every period, until the listener
-// closes, and its directory where it is gone: a write that fails is tried
-// again at the next. A file another listener wrote since, it leaves be,
-// and writes no more. Its read and its write aren't one step: another
-// listener's file written between them is written over. That is safe only
-// because one listener of a key listens at a time, as the store's lease on
-// the member's endpoint, an flock locally, holds while its holder lives; a
-// store whose leases can lapse while their holder lives would need the
-// file's writers to hold a lock of their own around both, or to write
-// only where a rename can't replace another's.
+// closes, and its directory where they are gone: a write that fails is
+// tried again at the next. A file another listener of the key wrote, it
+// writes over only where that listener started before this one, or where
+// it is stale, not written for staleTouches periods, as one whose writer
+// was killed; a newer listener's, it leaves be, and looks again at the
+// next period, in case that one goes. So of two that listen at once, as
+// two relays of a key can, an old one whose session hasn't ended yet, and
+// the one the coordinator started after it, the newer holds the file, and
+// the older writes it no more, rather than each writing over the other's
+// for as long as both live; and a write of the older one's that lands
+// just after the newer one's is written over at the newer one's next.
+// Locally one listener of a key listens at a time, as the store's lease on
+// the member's endpoint, an flock, holds while its holder lives.
 func (l *addressListener) touch(period time.Duration) {
 	t := time.NewTicker(period)
 	defer t.Stop()
@@ -500,13 +542,35 @@ func (l *addressListener) touch(period time.Duration) {
 			return
 		case <-t.C:
 		}
-		if f, ok := l.read(); ok && f.Nonce != l.f.Nonce {
-			return
+		if f, ok := l.read(); ok && !l.writesOver(f, period) {
+			continue
 		}
 		if err := ensureDir(filepath.Dir(l.file)); err == nil {
 			_ = l.write()
 		}
 	}
+}
+
+// staleTouches is how many periods an address file whose writer touches
+// it every period goes unwritten before another listener of its key
+// takes it for one whose writer has gone: with the default period, the
+// three minutes meridian batch takes a file of to have its listener up.
+// It is a few seconds at least, since a file says when it was written in
+// whole seconds.
+const (
+	staleTouches = 6
+	staleLeast   = 3 * time.Second
+)
+
+// writesOver reports whether the listener writes over f, the address
+// file as it found it: its own; another's that is stale; or another's
+// whose listener started before this one, or at the same time with a
+// lesser nonce, so that of any two one wins.
+func (l *addressListener) writesOver(f *workerapi.AddressFile, period time.Duration) bool {
+	if f.Nonce == l.f.Nonce || time.Since(time.Unix(f.Updated, 0)) >= max(staleTouches*period, staleLeast) {
+		return true
+	}
+	return f.Started < l.f.Started || f.Started == l.f.Started && f.Nonce < l.f.Nonce
 }
 
 // read reads the address file, and reports whether it is one.

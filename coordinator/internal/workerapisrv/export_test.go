@@ -2,8 +2,10 @@ package workerapisrv
 
 import (
 	"context"
+	"crypto/tls"
 	"io"
 	"log/slog"
+	"net"
 	"time"
 )
 
@@ -85,3 +87,38 @@ func SetAfterEndRead(s *Server, f func()) { s.afterEndRead = f }
 // ServerLog is what an HTTP server of the API writes what it says of a
 // connection to, which logs to log.
 func ServerLog(ctx context.Context, log *slog.Logger) io.Writer { return serverLog{ctx, log} }
+
+// MemberBounds returns how many connections a member's listener of s holds
+// at once, reached over TLS where withTLS is set, and how many more it
+// holds waiting for a place among them.
+func MemberBounds(s *Server, withTLS, tcp bool) (conns, pending int) {
+	var cert *tls.Certificate
+	if withTLS {
+		cert = &tls.Certificate{}
+	}
+	var l net.Listener = closedListener{}
+	if tcp {
+		l = closedTCPListener{}
+	}
+	ml := s.memberListener(l, "member", cert)
+	defer ml.Close()
+	return ml.conns.max, cap(ml.taken)
+}
+
+// A closedListener is a listener that is closed.
+type closedListener struct{}
+
+func (closedListener) Accept() (net.Conn, error) { return nil, net.ErrClosed }
+func (closedListener) Close() error              { return nil }
+func (closedListener) Addr() net.Addr            { return &net.UnixAddr{Name: "closed", Net: "unix"} }
+
+// A closedTCPListener is a TCP listener that is closed.
+type closedTCPListener struct{ closedListener }
+
+func (closedTCPListener) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 1} }
+
+// SetFiles sets the limit on its open files s takes the process to have.
+func SetFiles(s *Server, n int) { s.files = n }
+
+// PendingFor is pendingFor.
+func PendingFor(most, files int) int { return pendingFor(most, files) }

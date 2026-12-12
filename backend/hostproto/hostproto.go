@@ -48,7 +48,8 @@
 // placements in one session; Request's Scope and Placements, and
 // Message's Scope and Statuses; Member.Settings, but host; Status's
 // Problem; Paths' Batch; and Hello's DetachProblem, as hello no longer
-// fails where the host can't start a worker detached.
+// fails where the host can't start a worker detached; and relay, with
+// Request's and Message's Relay, and Endpoint's AddressFile.
 //
 // # A scheduler's member
 //
@@ -62,6 +63,23 @@
 // job's answer, which names the job, or, asked about none, only says
 // which it reaches. A scheduler's member's placements are checked with
 // status, never check.
+//
+// # The relay
+//
+// relay is the one operation that doesn't end once it has answered. The
+// coordinator forwards a socket in the host's sockets directory over its
+// SSH connection, and asks relay, in a session of the same connection, to
+// listen for the workers of a scheduler's member whose login node the host
+// is, on the host's private addresses, and to pass each connection on to
+// the socket (backend/batch's Relayer). Once it listens, and has written
+// where to the members' address file, it writes a Message with Relay set,
+// which says where; then it runs until its standard input ends, as when
+// the coordinator closes it, or the connection ends, or until it can't go
+// on, as when the socket doesn't answer: then it writes a Message with its
+// Problem or its Error, and exits 2. Either way, it removes the address
+// file as it ends, if it is still its own. Its request holds nothing
+// secret: the member, the socket's path, and the members' key, which
+// names their address file, and the server's name their workers ask for.
 package hostproto
 
 import (
@@ -87,10 +105,11 @@ const (
 	OpCancel = "cancel"
 	OpForget = "forget"
 	OpStatus = "status"
+	OpRelay  = "relay"
 )
 
 // Ops are the operations, in the order the protocol documents them.
-var Ops = []string{OpHello, OpProbe, OpPlace, OpFind, OpCheck, OpCancel, OpForget, OpStatus}
+var Ops = []string{OpHello, OpProbe, OpPlace, OpFind, OpCheck, OpCancel, OpForget, OpStatus, OpRelay}
 
 // MaxPlacements is the most placements a status asks about: as many as a
 // scheduler's Driver asks its queue about in one command, so that a
@@ -116,10 +135,10 @@ const (
 // Each operation reads its own members, and refuses a Request without
 // them: Member for each but hello; Demand for probe; Place for place;
 // Attempt for find; Placement for check, cancel and forget, and, for a
-// scheduler's member, Scope; and, for status, Placements, and Scope where
-// there are any. A scheduler's member's placements are checked with
-// status, never check, which only an ssh member's are; and status is a
-// scheduler's member's alone.
+// scheduler's member, Scope; for status, Placements, and Scope where
+// there are any; and, for relay, Relay. A scheduler's member's placements are checked with
+// status, never check, which only an ssh member's are; and status and
+// relay are a scheduler's member's alone.
 //
 // Member is the member as the coordinator has it, but the ssh backend's
 // settings, format 1's ssh: keys, which name the host and its logins, and
@@ -138,6 +157,26 @@ type Request struct {
 	Scope string `json:"scope,omitempty"`
 	// Placements are those status asks about, at most MaxPlacements.
 	Placements []Job `json:"placements,omitzero"`
+	// Relay is what relay passes connections on to, and for whom.
+	Relay *Relay `json:"relay,omitzero"`
+}
+
+// A Relay is what relay is asked: Socket, the path of the socket the
+// coordinator forwards in the host's sockets directory, which it passes
+// connections on to; and Key, the key of the members whose workers it
+// listens for, which names their address file in Paths.Batch's relays/,
+// and the server's name their workers' TLS asks for, by which it tells
+// their connections from others' (backend/batch's ValidMemberKey and
+// RelayName).
+type Relay struct {
+	Socket string `json:"socket"`
+	Key    string `json:"key"`
+}
+
+// A Listening is what relay says once it listens: the addresses, hosts
+// and ports, it listens at, as the address file says them.
+type Listening struct {
+	Addresses []string `json:"addresses"`
 }
 
 // A Job is a scheduler's job status asks about: its attempt, and the
@@ -175,7 +214,9 @@ type Place struct {
 	Attempt string `json:"attempt"`
 	Name    string `json:"name,omitempty"`
 	// Coordinator is where the worker reaches the coordinator from the
-	// host: the forwarded socket's path there.
+	// host: the forwarded socket's path there; or, for a scheduler's
+	// member, its relay's address file, in Paths.Batch's relays/, which
+	// the job's node reads.
 	Coordinator    Endpoint          `json:"coordinator"`
 	BootstrapToken string            `json:"bootstrapToken"`
 	TimeoutSeconds int64             `json:"timeoutSeconds,omitzero"`
@@ -189,8 +230,9 @@ type Place struct {
 
 // An Endpoint is a backend.Endpoint.
 type Endpoint struct {
-	Address string `json:"address"`
-	KeyHash string `json:"keyHash,omitempty"`
+	Address     string `json:"address"`
+	AddressFile string `json:"addressFile,omitempty"`
+	KeyHash     string `json:"keyHash,omitempty"`
 }
 
 // A Message is a line the helper writes: Ready first, then what the
@@ -218,6 +260,8 @@ type Message struct {
 	// Statuses are, for status, what it found of each placement asked
 	// about, in order.
 	Statuses []JobStatus `json:"statuses,omitzero"`
+	// Relay is, for relay, where it listens, once it does.
+	Relay *Listening `json:"relay,omitzero"`
 }
 
 // A JobStatus is what status found of a placement, whose job's ID it
@@ -378,7 +422,8 @@ func (d *Demand) Demand() backend.Demand {
 // which the helper chooses.
 func (p *Place) Request() backend.PlaceRequest {
 	return backend.PlaceRequest{
-		Attempt: p.Attempt, Name: p.Name, Coordinator: backend.Endpoint{Address: p.Coordinator.Address, KeyHash: p.Coordinator.KeyHash},
+		Attempt: p.Attempt, Name: p.Name,
+		Coordinator:    backend.Endpoint{Address: p.Coordinator.Address, AddressFile: p.Coordinator.AddressFile, KeyHash: p.Coordinator.KeyHash},
 		BootstrapToken: p.BootstrapToken, TimeoutSeconds: p.TimeoutSeconds, Resources: p.Resources, TraceParent: p.TraceParent,
 	}
 }

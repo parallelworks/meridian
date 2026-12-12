@@ -28,6 +28,12 @@ func TestWire(t *testing.T) {
 			`{"member":{"name":"m","backend":"slurm"},"scope":"c1","placements":[{"attempt":"a1","id":"7"},{"attempt":"a2","id":"8","ended":"2027-01-15T08:00:00Z"}]}`,
 		},
 		{
+			Request{Member: &backend.Member{Name: "m", Backend: "slurm"}, Relay: &Relay{Socket: "/run/user/1/meridian/0a.sock", Key: "batch-0a"}},
+			`{"member":{"name":"m","backend":"slurm"},"relay":{"socket":"/run/user/1/meridian/0a.sock","key":"batch-0a"}}`,
+		},
+		{Message{Protocol: Version, Relay: &Listening{Addresses: []string{"10.1.0.5:40211"}}}, `{"protocol":2,"relay":{"addresses":["10.1.0.5:40211"]}}`},
+		{Endpoint{AddressFile: "/home/u/.local/state/meridian/batch/relays/batch-0a.json", KeyHash: "sha256:00"}, `{"address":"","addressFile":"/home/u/.local/state/meridian/batch/relays/batch-0a.json","keyHash":"sha256:00"}`},
+		{
 			Message{Protocol: Version, Scope: "c1", Statuses: []JobStatus{{ID: "7", Status: StatusOf(backend.Status{State: backend.Queued})}, {ID: "8", Error: "busy"}}},
 			`{"protocol":2,"scope":"c1","statuses":[{"id":"7","status":{"state":"queued"}},{"id":"8","error":"busy"}]}`,
 		},
@@ -68,6 +74,9 @@ func TestRoundTrip(t *testing.T) {
 	if req.Attempt != "a" || req.Name != "n" || req.Coordinator != (backend.Endpoint{Address: "/s", KeyHash: "sha256:00"}) || req.BootstrapToken != "t" ||
 		req.TimeoutSeconds != 5 || req.Resources.GPU != 1 || req.TraceParent != "tp" || req.RunDir != "" {
 		t.Errorf("the place request is %+v", req)
+	}
+	if req := (&Place{Coordinator: Endpoint{AddressFile: "/f.json", KeyHash: "sha256:00"}}).Request(); req.Coordinator != (backend.Endpoint{AddressFile: "/f.json", KeyHash: "sha256:00"}) {
+		t.Errorf("the place request of an address file is %+v", req)
 	}
 	if d := (&Demand{Resources: backend.Resources{Memory: 1}, TimeoutSeconds: 2, Parked: []string{"a1"}}).Demand(); d.Resources.Memory != 1 || d.TimeoutSeconds != 2 || !slices.Equal(d.Parked, []string{"a1"}) {
 		t.Errorf("the demand is %+v", d)

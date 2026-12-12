@@ -80,6 +80,8 @@ func (h *hostOp) scheduled(ctx context.Context, op string, req *hostproto.Reques
 		return hostproto.Message{Found: true, Placement: &placed.Placement, Scope: placed.Scope}
 	case hostproto.OpStatus:
 		return h.schedulerStatus(ctx, req)
+	case hostproto.OpRelay:
+		return h.relay(ctx, req)
 	case hostproto.OpCheck:
 		return hostproto.Message{Error: "host: a scheduler's member's placements are checked with status"}
 	}

@@ -40,7 +40,8 @@ func startQueue(id string) string { return "meridian.start." + id }
 // the ssh backend, which reaches hosts as the user's ssh would, and
 // names them by a key derived from the state directory's key file; and
 // the slurm backend, which submits jobs to Slurm on this machine, its
-// login node, whose workers reach the coordinator over TLS
+// login node, or on another through the ssh backend's connections, whose
+// workers reach the coordinator over TLS, there through a relay
 // (slurmDriver). It
 // serves members' workers that reach it over TLS with the state
 // directory's coordinator key (local.CoordinatorKey), which every process
@@ -78,10 +79,6 @@ func coordinate(ctx context.Context, c *cli, dirs local.Dirs, cfg *local.Config,
 	if err != nil {
 		return nil, err
 	}
-	slurm, slurmRuns, err := slurmDriver(c, keys, cfg.SecretEnv())
-	if err != nil {
-		return nil, err
-	}
 	version, _ := buildVersion()
 	opts := backendssh.Options{
 		Home: c.getenv("HOME"), Getenv: c.getenv,
@@ -91,6 +88,10 @@ func coordinate(ctx context.Context, c *cli, dirs local.Dirs, cfg *local.Config,
 		c.ssh(&opts)
 	}
 	ssh := backendssh.New(opts)
+	slurm, slurmRuns, err := slurmDriver(c, keys, cfg.SecretEnv(), ssh)
+	if err != nil {
+		return nil, errors.Join(err, ssh.Close())
+	}
 	log := slog.New(slog.NewTextHandler(c.stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	// A session that points at a cluster's service is reached through
 	// the cluster's host, as its jobs' workers are.
