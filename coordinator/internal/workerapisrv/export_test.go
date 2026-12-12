@@ -107,3 +107,9 @@ type closedListener struct{}
 func (closedListener) Accept() (net.Conn, error) { return nil, net.ErrClosed }
 func (closedListener) Close() error              { return nil }
 func (closedListener) Addr() net.Addr            { return &net.UnixAddr{Name: "closed", Net: "unix"} }
+
+// SetFiles sets the limit on its open files s takes the process to have.
+func SetFiles(s *Server, n int) { s.files = n }
+
+// PendingFor is pendingFor.
+func PendingFor(most, files int) int { return pendingFor(most, files) }

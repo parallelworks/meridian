@@ -181,9 +181,12 @@ type Server struct {
 	children Children
 	peers    Peers
 	maxConns int
-	wake     func(ctx context.Context, tx *store.Tx, run, job string) error
-	log      *slog.Logger
-	polls    *polls
+	// files is the process's limit on its open files, or 0 where it isn't
+	// known (openFiles), as it was read once, as the server was made.
+	files int
+	wake  func(ctx context.Context, tx *store.Tx, run, job string) error
+	log   *slog.Logger
+	polls *polls
 	// ends are the polls for the ends of child runs the server holds.
 	ends endWaits
 	// budgets are what the server has reserved of attempts' limits on
@@ -252,6 +255,7 @@ func New(opts Options) (*Server, error) {
 	if s.maxConns <= 0 {
 		s.maxConns = DefaultMaxConnections
 	}
+	s.files = openFiles()
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
 	}
@@ -348,7 +352,7 @@ func (s *Server) memberListener(l net.Listener, member string, cert *tls.Certifi
 	}
 	ml := &memberListener{
 		Listener: l, member: member, conns: newConnSet(most, evictAfter),
-		taken: make(chan net.Conn, pendingFor(most)), done: make(chan struct{}),
+		taken: make(chan net.Conn, pendingFor(most, s.files)), done: make(chan struct{}), closing: make(chan struct{}),
 	}
 	go ml.take()
 	if cert != nil {
@@ -561,7 +565,10 @@ type memberListener struct {
 	taken chan net.Conn
 	done  chan struct{}
 	err   error
-	once  sync.Once
+	// closing is closed once the listener is, which ends take's wait
+	// after a failure that passes.
+	closing chan struct{}
+	once    sync.Once
 }
 
 // pendingFor is how many connections a member's listener that holds most
@@ -573,14 +580,42 @@ type memberListener struct {
 // connections go, and the coordinator closes none for want of a place to
 // wait in. A socket the ssh backend forwards, which only the user's own
 // processes can connect to, can.
-func pendingFor(most int) int { return 4 * most }
+//
+// Each connection waiting is an open file of the process's, where the
+// listener is a TCP one, as a scheduler's own login node's is, which the
+// system's queue held without one: so a member's listener holds a
+// quarter of the process's limit on them, files, at most, where it is
+// known, and the rest of the coordinator keeps the rest. A forwarded
+// connection, a channel of an SSH connection, is none.
+func pendingFor(most, files int) int {
+	n := 4 * most
+	if files > 0 {
+		n = min(n, files/4)
+	}
+	return max(n, 1)
+}
 
 // take takes the listener's connections, until it fails, as once it is
-// closed, or the connection it is forwarded over ends.
+// closed, or the connection it is forwarded over ends. A failure that
+// passes, as for want of a file descriptor, it tries again after a while,
+// as http.Server does, from 5 milliseconds, doubling, to a second: one
+// that ended it would end the listener, which Accept says to the server
+// as the same error each time it asks, and the server, which takes the
+// error for one that passes, would ask for ever.
 func (l *memberListener) take() {
 	defer close(l.done)
+	var wait time.Duration
 	for {
 		c, err := l.Listener.Accept()
+		if ne, ok := errors.AsType[net.Error](err); ok && ne.Temporary() { //nolint:staticcheck // as http.Server tells the failures that pass
+			wait = min(max(2*wait, 5*time.Millisecond), time.Second)
+			select {
+			case <-time.After(wait):
+			case <-l.closing:
+			}
+			continue
+		}
+		wait = 0
 		if err != nil {
 			l.err = err
 			return
@@ -624,6 +659,7 @@ func (l *memberListener) Close() error {
 	l.conns.close()
 	err := l.Listener.Close()
 	l.once.Do(func() {
+		close(l.closing)
 		go func() {
 			<-l.done
 			for {
