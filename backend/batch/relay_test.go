@@ -357,10 +357,12 @@ func TestRelayEnded(t *testing.T) {
 
 // TestRelayBounds checks that a relay's bounds are made of the
 // coordinator's own listener's: as many waiting connections as it holds,
-// and more passed on than it holds, so that its bound decides.
+// and three times as many passed on, room for those it holds, those it
+// has closed within the last second, and those waiting for it to take
+// them, so that its bound decides.
 func TestRelayBounds(t *testing.T) {
 	t.Parallel()
-	if MaxWaiting != workerapi.MaxConnections || MaxRelayed <= workerapi.MaxConnections || MaxRelayed != relayedFor(workerapi.MaxConnections) {
+	if MaxWaiting != workerapi.MaxConnections || MaxRelayed != relayedFor(workerapi.MaxConnections) || MaxRelayed < 3*workerapi.MaxConnections {
 		t.Errorf("a relay holds %d waiting, and passes %d on, of a listener's %d", MaxWaiting, MaxRelayed, workerapi.MaxConnections)
 	}
 }

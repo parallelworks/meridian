@@ -23,14 +23,23 @@ import (
 // go, and not the relay's, which doesn't. It bounds the channels the
 // coordinator's SSH connection carries for the relay too. One past it is
 // closed once its ClientHello is read.
-const MaxRelayed = 2 * workerapi.MaxConnections
+const MaxRelayed = 3 * workerapi.MaxConnections
 
 // relayedFor is how many connections a relay passes on at once to a
-// listener that holds most, as MaxRelayed is of the coordinator's: the listener's, and as many again, which it
-// has closed in the last closedWait, within which the relay closes them
-// too, since past most it closes one for each it takes, and only one that
-// has waited a second for a request, so at most most of them a second.
-func relayedFor(most int) int { return 2 * most }
+// listener that holds most, as MaxRelayed is of the coordinator's, which
+// holds workerapi.MaxConnections of a scheduler's member, whatever it is
+// set to hold of others: three times as many. Past most, the listener
+// closes one that has waited a second for a request for each it takes,
+// so at most most of them a second, each of which the relay closes too
+// within closedWait, a second, and the time it takes the close to cross
+// the SSH connection: so most more at most are closing at once, and most
+// more are left for the connections the relay has passed on that wait to
+// be taken, which it takes, in order, as it makes room
+// (workerapisrv's memberListener), so that a worker's is taken in turn,
+// as at the system's queue of a TCP listener's connections. Twice as many
+// would leave nothing for those, nor for a close that takes longer to
+// cross than a second's evictions.
+func relayedFor(most int) int { return 3 * most }
 
 // MaxWaiting is the most connections a Relayer holds at once that haven't
 // sent their ClientHello yet: as many as the coordinator's own listener
