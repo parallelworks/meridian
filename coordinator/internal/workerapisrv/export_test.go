@@ -2,8 +2,10 @@ package workerapisrv
 
 import (
 	"context"
+	"crypto/tls"
 	"io"
 	"log/slog"
+	"net"
 	"time"
 )
 
@@ -85,3 +87,23 @@ func SetAfterEndRead(s *Server, f func()) { s.afterEndRead = f }
 // ServerLog is what an HTTP server of the API writes what it says of a
 // connection to, which logs to log.
 func ServerLog(ctx context.Context, log *slog.Logger) io.Writer { return serverLog{ctx, log} }
+
+// MemberBounds returns how many connections a member's listener of s holds
+// at once, reached over TLS where withTLS is set, and how many more it
+// holds waiting for a place among them.
+func MemberBounds(s *Server, withTLS bool) (conns, pending int) {
+	var cert *tls.Certificate
+	if withTLS {
+		cert = &tls.Certificate{}
+	}
+	ml := s.memberListener(closedListener{}, "member", cert)
+	defer ml.Close()
+	return ml.conns.max, cap(ml.taken)
+}
+
+// A closedListener is a listener that is closed.
+type closedListener struct{}
+
+func (closedListener) Accept() (net.Conn, error) { return nil, net.ErrClosed }
+func (closedListener) Close() error              { return nil }
+func (closedListener) Addr() net.Addr            { return &net.UnixAddr{Name: "closed", Net: "unix"} }
