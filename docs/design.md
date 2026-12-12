@@ -4501,24 +4501,43 @@ waits behind them, and its connection is dropped where they fill that
 queue, which takes thousands a second. Each waiting connection can hold
 up to 16 KiB of its ClientHello, 16 MiB in all. It passes a connection
 that asks for the member's name on to the socket as TLS it can't
-decrypt, with what it read, at most 2048 at once, twice what the
-coordinator's listener holds, closing any past them, so that the
-coordinator's listener, which knows which connections wait for a
-request, decides which go: it holds 1024, and closes one that has waited
-a second for each it takes past them, and the relay gives up the place
-of one whose coordinator's side has ended within a second. Once the
-client's side of one has ended, the coordinator has 5 seconds to end its
-own, and then both are closed; the relay sets no bound on a connection
-both of whose sides go on, which a worker's long poll holds idle for as
-long as it waits. Each connection it passes on is a channel of the SSH
-connection: Go's SSH client bounds them by nothing, and OpenSSH's sshd
-by 16384 to a connection, but each takes one of sshd's open files on the
-login node, where sshd's own limit of them, often 1024 under systemd,
-can bound them below the coordinator's listener's 1024: then
-connections that ask for the member's name, and send nothing, are closed
-by the coordinator only 10 seconds on, as one whose request doesn't
+decrypt, with what it read, at most 3072 at once, three times what the
+coordinator's listener of a scheduler's member holds, closing any past
+them, so that the coordinator's listener, which knows which connections
+wait for a request, decides which go: it holds 1024, whatever the
+coordinator is set to hold of other members, and closes one that has
+waited a second for each it takes past them, so at most 1024 a second;
+the relay gives up the place of one whose coordinator's side has ended
+within a second; and the rest are room for the connections it has
+passed on that wait for the coordinator to take them. The coordinator
+takes each connection a forwarded socket gives as soon as it comes,
+whether or not it has room for it, and holds it, in order, until it has,
+as the system holds a TCP listener's in its queue: a channel of an SSH
+connection that isn't taken holds up the client's handling of every
+channel opened to it, and so its reading of the whole connection, the
+workers' other connections and the sessions of `meridian host` among it.
+It holds four times as many as it holds places for, more than a relay
+passes on, and closes one past them as it comes, as the system does past
+its queue's end. Once the client's side of one has ended, the
+coordinator has 5 seconds to end its own, and then both are closed; the
+relay sets no bound on a connection both of whose sides go on, which a
+worker's long poll holds idle for as long as it waits. Each connection
+it passes on is a channel of the SSH connection: Go's SSH client bounds
+them by nothing, and OpenSSH's sshd by 16384 to a connection, but each
+takes one of sshd's open files on the login node, where sshd's own limit
+of them, often 1024 under systemd, bounds them below the 3072 the relay
+passes on, and so the 1024 the coordinator holds with those closing and
+waiting: then the coordinator's listener never fills, and closes none to
+make room, and connections that ask for the member's name, and send
+nothing, are closed only 10 seconds on, as one whose request doesn't
 come, and keep a worker out while they hold every channel sshd can open,
-as some thousand of them, opened again some 90 times a second, can. TLS ends at the coordinator, not at the
+as some thousand of them, opened again some 100 times a second, can. A
+login node's sshd that is to serve such a relay, where users who could
+learn the member's name might do that, needs an open-file limit above
+some 3,200, as `LimitNOFILE` of its systemd unit sets; a listener that
+held fewer, to fill below sshd's limit, would serve as few of the
+member's workers at once, since each one's long poll holds a place that
+is never taken for one that waits. TLS ends at the coordinator, not at the
 relay, and the coordinator's replicas share one key, so the hash a
 worker is started with holds whichever replica it reaches. The relay
 holds no secret and checks no one: the coordinator's key, and the
@@ -5285,7 +5304,14 @@ Besides those:
   socket for an attempt on a host, is refused as one with no credential
   is. A connection forwarded over SSH takes no deadlines, so each is
   passed through one that does, and the server's bounds on a request's
-  time hold on it too. It first removes a socket that an earlier holder
+  time hold on it too. Each is taken from the SSH connection as soon as
+  it comes, whether or not the server has room for it, and waits for
+  room in order, four times as many as the server holds at most, past
+  which one is closed as it comes, as the system does past a TCP
+  listener's queue: one that wasn't taken would hold up the whole
+  connection, the host's other workers' connections and its sessions
+  among it. Only the user's own processes can connect to the socket. It
+  first removes a socket that an earlier holder
   left at the path, over which sshd's default, `StreamLocalBindUnlink no`,
   won't listen. A host whose sshd forbids forwarding Unix sockets takes
   no workers (`ssh_forwarding_refused`); Meridian opens no port instead.
@@ -5913,18 +5939,21 @@ A job's time limit is its `timeout:`. There is no separate walltime:
   its answers to a request without a token or a credential; through a
   relay, only once their ClientHello asks for the member's name, which
   nothing secret is: it travels in the clear in each worker's ClientHello,
-  on the cluster's network. Connections that send nothing, or that ask
-  for the member's name and then send nothing, keep a worker out of a
-  relay no more than of the coordinator's own listener: the relay holds
-  as many that send nothing as that listener does, and closes them as
-  it does, and passes on more of those that ask for the name than the
-  listener holds, so that it closes them; a flood of new connections
-  faster than a thousand a second delays a worker at either. Where the
-  login node's sshd can open fewer channels than the coordinator's
-  listener holds, as with an open-file limit of 1024, those that ask for
-  the name, and send nothing, keep a worker out while they hold every
-  channel, until the coordinator closes each 10 seconds on, as above
-  ([Connections](#connections)). They can see
+  on the cluster's network. Connections that send nothing keep a worker
+  out of a relay no more than of the coordinator's own listener: the
+  relay holds as many as that listener does, and closes them as it does.
+  Connections that ask for the member's name and then send nothing keep a
+  worker out of a relay no more than of the coordinator's own listener
+  where the login node's sshd can open as many channels as the relay
+  passes on, some 3,100: the relay passes on three times as many as the
+  listener holds, which closes them as it closes any that wait, and the
+  coordinator takes each as it comes, so that they never hold up the SSH
+  connection. A flood of new connections faster than a thousand a second
+  delays a worker at either. Where sshd can open fewer channels, as
+  with an open-file limit of 1024, which systemd gives a service by
+  default, those that ask for the name, and send nothing, keep a worker
+  out while they hold every channel, until the coordinator closes each 10
+  seconds on, as above ([Connections](#connections)). They can see
   `meridian host relay` in `ps`, with nothing secret in its arguments or
   its environment; its connections from the compute nodes; and the jobs'
   names, partitions and accounts in `squeue`. They can take a port a
