@@ -160,8 +160,10 @@ type Settings struct {
 	// which Slurm's sbatch won't take together.
 	Exclusive, Oversubscribe bool
 	// CPUsPerTask fixes the CPUs of each of a job's tasks, or is 0: a job
-	// whose resources: declare cpu conflicts with it.
-	CPUsPerTask int
+	// whose resources: declare cpu conflicts with it. TasksPerNode is the
+	// most tasks a node of a job runs, as the member's directives set them,
+	// or 0 for one: a node of the job holds CPUsPerTask times it.
+	CPUsPerTask, TasksPerNode int
 	// GPUType is the type of GPU a job's gpu resource asks for, or "".
 	GPUType string
 	// WalltimeSeconds fixes the walltime asked for, or is 0.
@@ -776,14 +778,18 @@ func (d *Driver) probe(ctx context.Context, m *backend.Member, demand backend.De
 	return fit, nil
 }
 
-// offers returns resources_exceed_member where a job that asks for r
-// asks for more of a resource than m offers a node: what m declares, or
+// offers returns resources_exceed_member where a job that asks for r, its
+// CPUs of a node at least the member's cpus-per-task times the tasks a node
+// runs (Settings.TasksPerNode), asks for more of a resource than m offers
+// a node: what m declares, or
 // else what one node of its partition p offers of all the job asks of
 // what m doesn't declare (nodeProblem), which it asks the scheduler for
 // only where the job asks for what m doesn't declare; or nil where it
 // doesn't.
 func (d *Driver) offers(ctx context.Context, m *backend.Member, s *Settings, p Partition, r backend.Resources) (*problem.Problem, error) {
-	asks := [3]int64{r.MilliCPU, r.Memory, int64(r.GPU)}
+	// A member's CPUs of a task ask a node for them, as many times as it
+	// runs tasks, as the job's own cpu would.
+	asks := [3]int64{max(r.MilliCPU, int64(s.CPUsPerTask)*int64(max(s.TasksPerNode, 1))*1000), r.Memory, int64(r.GPU)}
 	declared := [3]int64{m.Resources.MilliCPU, m.Resources.Memory, int64(m.Resources.GPU)}
 	var undeclared [3]int64
 	for i := range asks {

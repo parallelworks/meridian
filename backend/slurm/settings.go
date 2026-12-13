@@ -109,12 +109,42 @@ func (*Scheduler) Settings(member string, raw jsontext.Value) (*batch.Settings, 
 			return nil, err
 		}
 	}
+	s.TasksPerNode = tasksPerNode(s)
 	// sbatch won't take --oversubscribe beside --exclusive, in either
 	// order (TestLiveExclusive).
 	if s.Exclusive && s.Oversubscribe {
 		return nil, invalid("oversubscribe", "exclusive")
 	}
 	return s, nil
+}
+
+// tasksPerNode returns the most tasks a node of a job of s runs, as its
+// directives set them, the last of each winning: --ntasks-per-node, or
+// --tasks-per-node, its other name; or else --ntasks over the nodes,
+// which sbatch makes no more than the tasks, rounded up, as a node runs
+// at least as many as the others share; or else 0, for one.
+func tasksPerNode(s *batch.Settings) int {
+	perNode, ntasks := 0, 0
+	for _, d := range s.Directives {
+		for _, a := range d.Args {
+			name, value, _ := strings.Cut(a, "=")
+			n, err := strconv.Atoi(value)
+			if err != nil || n < 1 {
+				continue
+			}
+			switch name {
+			case "--ntasks-per-node", "--tasks-per-node":
+				perNode = n
+			case "--ntasks":
+				ntasks = n
+			}
+		}
+	}
+	if perNode > 0 || ntasks == 0 {
+		return perNode
+	}
+	nodes := min(max(s.Nodes, 1), ntasks)
+	return (ntasks + nodes - 1) / nodes
 }
 
 // setsCPUsPerTask returns scheduler_directive_refused, of reason

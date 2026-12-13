@@ -40,6 +40,8 @@ func decoded(t *testing.T, raw jsontext.Value) envSettings {
 		t.Fatalf("the settings %s don't decode: %v", raw, err)
 	}
 	out := envSettings{Settings: *s}
+	// The tasks of a node, which TestTasksPerNode checks.
+	out.TasksPerNode = 0
 	for _, d := range s.Directives {
 		out.directives = append(out.directives, d.Text)
 	}
@@ -458,4 +460,44 @@ func TestDirectivesUnfolded(t *testing.T) {
 	if err != nil || len(got.Directives) != 2 || got.CPUsPerTask != 0 {
 		t.Errorf("--ntasks and --cpus-per-task: %+v, %v", got, err)
 	}
+}
+
+// TestTasksPerNode checks the most tasks a node of a member's job runs,
+// as its directives set them, the last of each winning: --ntasks-per-node,
+// or --tasks-per-node; or else --ntasks over the nodes, the nodes no more
+// than the tasks, rounded up; or else none, for one.
+func TestTasksPerNode(t *testing.T) {
+	t.Parallel()
+	for settings, want := range map[string]int{
+		`{}`:                       0,
+		`{"directives":["-C ib"]}`: 0,
+		`{"directives":["-n 4"]}`:  4,
+		`{"nodes":2,"directives":["--ntasks=4"]}`:                    2,
+		`{"nodes":2,"directives":["--ntasks=5"]}`:                    3,
+		`{"nodes":4,"directives":["--ntasks=3"]}`:                    1,
+		`{"nodes":2,"directives":["--ntasks=4","--ntasks=8"]}`:       4,
+		`{"directives":["--ntasks-per-node=3","--ntasks=8"]}`:        3,
+		`{"nodes":2,"directives":["--tasks-per-node=2"]}`:            2,
+		`{"directives":["--ntasks-per-node=3 --ntasks-per-node=1"]}`: 1,
+	} {
+		got, err := new(Scheduler).Settings("m", jsontext.Value(settings))
+		if err != nil || got.TasksPerNode != want {
+			t.Errorf("%s: %+v, %v, want %d tasks a node", settings, got, err, want)
+		}
+	}
+	// An environment's: its ntasks over its nodes.
+	raw, err := SettingsFromParams("env", "debug", paramsOf(t, `{"numNodes":2,"ntasks":6}`))
+	if got := decodedTasks(t, raw); err != nil || got != 3 {
+		t.Errorf("an environment's tasks of a node: %d, %v", got, err)
+	}
+}
+
+// decodedTasks returns the tasks of a node of raw, a member's settings.
+func decodedTasks(t *testing.T, raw jsontext.Value) int {
+	t.Helper()
+	s, err := new(Scheduler).Settings("env", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.TasksPerNode
 }

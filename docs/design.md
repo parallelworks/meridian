@@ -5891,7 +5891,11 @@ cluster's is of cores or sockets, as Slurm only then takes it, and its
 GPUs of the
 member's `gpu-type`, or of any where it names none, but for what the
 partition allows a job of a node (`MaxCPUsPerNode`, `MaxMemPerNode`,
-`MaxMemPerCPU`). A job no node holds is `resources_exceed_member`, of
+`MaxMemPerCPU`). A member's `cpus-per-task` asks a node for its CPUs as
+many times as the node runs tasks: one, or its directives'
+`--ntasks-per-node`, or their `--ntasks` over its `nodes`, which `sbatch`
+makes no more than the tasks, rounded up. A job no node holds is
+`resources_exceed_member`, of
 what no node has enough of, with the most any has, or else of the first
 of its CPUs, memory and GPUs that a node holding all the rest has any
 of, with the most such a node has. A partition whose nodes can't be read,

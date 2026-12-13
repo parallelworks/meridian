@@ -394,7 +394,9 @@ func TestSlurmDirectives(t *testing.T) {
 	}
 }
 
-// TestSlurmCPUsPerTask checks a member's cpus-per-task: a job whose
+// TestSlurmCPUsPerTask checks a member's cpus-per-task: a member whose
+// nodes can't hold it, times the tasks a node runs, is
+// resources_exceed_member of cpu, rather than left to sbatch; a job whose
 // resources: declare cpu, which it would set too, is
 // scheduler_setting_conflict at Probe, before sbatch is asked anything of
 // it, and at Place; one that declares only its memory runs, and sbatch gets the
@@ -402,7 +404,8 @@ func TestSlurmDirectives(t *testing.T) {
 func TestSlurmCPUsPerTask(t *testing.T) {
 	t.Parallel()
 	d, c, _ := slurmDriver(t)
-	m := &backend.Member{Name: "m", Backend: "slurm", Settings: jsontext.Value(`{"partition":"debug","cpus-per-task":4,"directives":["--ntasks=2"]}`)}
+	// The cluster's node has 2 CPUs.
+	m := &backend.Member{Name: "m", Backend: "slurm", Settings: jsontext.Value(`{"partition":"debug","cpus-per-task":1,"directives":["--ntasks=2"]}`)}
 	// asked is what sbatch was asked but its version.
 	asked := func() [][]string {
 		return slices.DeleteFunc(c.Calls(t, "sbatch"), func(args []string) bool { return args[0] == "--version" })
@@ -414,7 +417,7 @@ func TestSlurmCPUsPerTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	kindtest.Want(t, fit.Problem, problems.SchedulerDirectiveConflict)
-	m.Settings = jsontext.Value(`{"partition":"debug","cpus-per-task":4}`)
+	m.Settings = jsontext.Value(`{"partition":"debug","cpus-per-task":2}`)
 	fit, err = d.Probe(t.Context(), m, backend.Demand{Resources: cpu})
 	if err != nil || fit.Problem == nil {
 		t.Fatalf("a job that declares cpu on a member that sets cpus-per-task: %+v, %v", fit, err)
@@ -436,11 +439,43 @@ func TestSlurmCPUsPerTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := asked()
-	if len(got) != 2 || !slices.Contains(got[1], "--cpus-per-task=4") || slices.ContainsFunc(got[1], func(a string) bool { return strings.HasPrefix(a, "--ntasks") }) {
+	if len(got) != 2 || !slices.Contains(got[1], "--cpus-per-task=2") || slices.ContainsFunc(got[1], func(a string) bool { return strings.HasPrefix(a, "--ntasks") }) {
 		t.Errorf("sbatch was asked %q", got)
 	}
-	if i := slices.Index(got[1], "--cpus-per-task=4"); i < 0 || got[1][i-1] != "--partition=debug" || got[1][i+1] != "--mem=1024M" {
+	if i := slices.Index(got[1], "--cpus-per-task=2"); i < 0 || got[1][i-1] != "--partition=debug" || got[1][i+1] != "--mem=1024M" {
 		t.Errorf("sbatch's arguments are %q", got[1])
+	}
+
+	// A node holds cpus-per-task times the tasks it runs, of a job that
+	// declares nothing: one, or --ntasks-per-node, or --ntasks over the
+	// nodes, rounded up, the nodes no more than the tasks.
+	for settings, asks := range map[string]int64{
+		`{"cpus-per-task":4}`: 4000,
+		`{"cpus-per-task":1,"nodes":2,"directives":["--ntasks=5"]}`: 3000,
+		`{"cpus-per-task":1,"directives":["--ntasks-per-node=3"]}`:  3000,
+		`{"cpus-per-task":2,"directives":["--ntasks=2"]}`:           4000,
+		`{"cpus-per-task":1,"nodes":2,"directives":["--ntasks=4"]}`: 0,
+		`{"cpus-per-task":1,"nodes":4,"directives":["--ntasks=3"]}`: 0,
+		`{"cpus-per-task":2,"nodes":2,"directives":["--ntasks=2"]}`: 0,
+	} {
+		m.Settings = jsontext.Value(`{"partition":"debug",` + settings[1:])
+		fit, err := d.Probe(t.Context(), m, backend.Demand{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if asks == 0 {
+			if fit.Problem != nil {
+				t.Errorf("%s: %v", settings, fit.Problem)
+			}
+			continue
+		}
+		if fit.Problem == nil {
+			t.Errorf("%s: no problem, want the job's %d of CPU", settings, asks)
+			continue
+		}
+		if got := kindtest.Want(t, fit.Problem, problems.ResourcesExceedMember); got.Params["resource"] != "cpu" || got.Params["asks"] != asks || got.Params["offers"] != int64(2000) {
+			t.Errorf("%s: params %v, want the job's %d of CPU", settings, got.Params, asks)
+		}
 	}
 }
 
