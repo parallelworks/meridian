@@ -6053,7 +6053,14 @@ A job's time limit is its `timeout:`. There is no separate walltime:
   margin exceed it is `walltime_exceeds_member` as it is placed, as of any
   member, rather than given less time than it says it needs: the platform
   refuses such a run too, and adjusts neither. A job without a `timeout:`
-  gets the walltime less the margin. The compiler doesn't warn of it: a
+  is placed, and estimated, as if its timeout were the walltime less the
+  margin, but no timeout stops it: the worker stops it at its deadline,
+  half the margin before its allocation ends
+  ([`meridian batch`](#the-slurm-and-pbs-backends)), as it does every
+  member's job. On the platform, which gives such a job the walltime less
+  the margin as its timeout, it is stopped half the margin sooner: here it
+  runs half the margin longer, and its cleanups get half the margin, the
+  rest of it. The compiler doesn't warn of it: a
   `timeout:` can be an expression, known only as the job is ready, and
   the platform refuses such a run as it is submitted.
 

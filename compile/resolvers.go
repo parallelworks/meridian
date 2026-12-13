@@ -77,12 +77,17 @@ type Groups interface {
 	// and returns a group of one member of its cluster's scheduler. A
 	// Slurm environment's is of backend slurm and isolation host, its
 	// Settings what slurm.SettingsFromParams makes of the environment's
-	// partition and the merged parameters, so that Meridian reads them as
-	// the platform does; its MaxWalltimeSeconds and MarginSeconds the
-	// environment's policy; and its DefaultTimeoutSeconds 0, so that a job
-	// without a timeout: gets the parameters' walltime less the margin. A
-	// problem SettingsFromParams returns, of the parameters, it returns as
-	// it is, which fails the run as it is created.
+	// partition, its own argument, never one of the parameters, which
+	// refuses a partition among them as a key it doesn't take, and of the
+	// merged parameters, so that Meridian reads them as the platform does;
+	// its MaxWalltimeSeconds and MarginSeconds the environment's policy;
+	// and its DefaultTimeoutSeconds 0, so that a job without a timeout: is
+	// placed as if its timeout were the walltime less the margin, though
+	// the worker stops it only at its deadline, half the margin before the
+	// allocation ends: half the margin later than the platform, which
+	// gives it that timeout, would. A problem SettingsFromParams returns,
+	// of the parameters, it returns as it is, which fails the run as it is
+	// created.
 	Environment(ctx context.Context, environment plan.Environment) (*backend.Group, error)
 	// ComputeTarget returns the inline group with one member that a format
 	// 1 runs-on: gives from a compute-target input. Only a platform knows

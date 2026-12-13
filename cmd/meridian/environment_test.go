@@ -47,15 +47,17 @@ func (e testEnvironments) Environment(ctx context.Context, env plan.Environment)
 // runs-on: names a platform's scheduler environment, with its params:, on
 // the member the platform's Groups resolver makes of it with
 // slurm.SettingsFromParams, of a fake Slurm cluster: sbatch gets the
-// options the params say, the walltime among them, and an environment's
-// --oversubscribe where it isn't exclusive, which a job asks for
-// whatever its timeout:; a job without a timeout: runs, its default the
-// walltime less the member's margin, though the partition's default time
-// is longer; a job whose timeout: and the margin exceed the walltime runs
-// nowhere (walltime_exceeds_member), but where the environment's
-// directive --time, which wins over its parameters, holds them; and an
-// environment whose directive the backend refuses can't be used, as one
-// the platform doesn't have.
+// options the params say, the walltime among them, which a job asks for
+// whatever its timeout:, and an environment's --oversubscribe where it
+// isn't exclusive; a job without a timeout: is placed, and runs, as its
+// default timeout, the walltime less the member's margin, fits the
+// walltime, where the partition's longer default time less the margin
+// wouldn't (walltime_exceeds_member) (what stops it, its deadline, the
+// worker's, isn't checked here); a job whose timeout: and the margin
+// exceed the walltime runs nowhere (walltime_exceeds_member), but where
+// the environment's directive --time, which wins over its parameters,
+// holds them; and an environment whose directive the backend refuses
+// can't be used, as one the platform doesn't have.
 func TestEnvironmentRun(t *testing.T) {
 	parallel(t)
 	env, cluster, setUp, dir := batchRun(t, func(s *schedtest.State) { s.Partitions[0].DefaultTime = "02:00:00" })

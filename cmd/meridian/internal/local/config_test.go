@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/parallelworks/meridian/backend"
@@ -144,6 +145,16 @@ func TestGroupsExample(t *testing.T) {
 	g, err := c.Group(t.Context(), "hpc")
 	if err != nil || len(g.Members) != 2 || g.Members[0].Backend != "slurm" || g.Members[0].MaxWalltimeSeconds != 86400 {
 		t.Errorf("the example's group hpc is %+v, %v", g, err)
+	}
+	// A job that asks for CPUs finds a member of hpc: cpus-per-task, which
+	// rules such a job out, is a member's of a group of its own.
+	for _, m := range g.Members {
+		if strings.Contains(string(m.Settings), "cpus-per-task") {
+			t.Errorf("the example's group hpc has cpus-per-task: %s", m.Settings)
+		}
+	}
+	if g, err := c.Group(t.Context(), "hpc-tasks"); err != nil || len(g.Members) != 1 || !strings.Contains(string(g.Members[0].Settings), `"cpus-per-task":8`) {
+		t.Errorf("the example's group hpc-tasks is %+v, %v", g, err)
 	}
 }
 

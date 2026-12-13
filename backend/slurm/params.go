@@ -27,7 +27,10 @@ const maxSchedulerDirectives = 4096
 // with the keys groups.yaml takes, so that the platform and Meridian read
 // an environment's parameters alike. member is the member's name, which
 // its problems say; partition is the environment's partition, or "" for
-// the cluster's default; and params are the run's params: merged over the
+// the cluster's default, its own argument, never one of params, which
+// refuses a partition among them as a key it doesn't take
+// (member_setting_invalid, of reason unknown); and params are the run's
+// params: merged over the
 // environment's defaults, a mapping, as format 1's environment schema has
 // them, each a number, text or a boolean as YAML or JSON gives it:
 //

@@ -88,7 +88,6 @@ hpc:
         partition: gpu
         account: proj42
         gpu-type: a100
-        cpus-per-task: 8
         relay: {network: 10.1.0.0/16}
         directives:
           - --constraint=ib
@@ -98,6 +97,19 @@ hpc:
       backend: local
       isolation: host
       resources: {cpu: 2, memory: 4Gi}
+
+# Jobs that start their own tasks, and declare no cpu, get 8 CPUs a
+# task here; a job whose resources: ask for cpu doesn't run on the member
+# (scheduler_setting_conflict), so it has a group of its own.
+hpc-tasks:
+  members:
+    - name: tasks
+      backend: slurm
+      isolation: host
+      settings:
+        partition: compute
+        account: proj42
+        cpus-per-task: 8
 
 # A cluster whose login node Meridian reaches over SSH, from a laptop or a
 # workstation: hpc-login is an alias in your ssh_config.
