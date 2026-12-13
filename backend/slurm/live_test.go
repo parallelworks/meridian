@@ -260,10 +260,14 @@ func TestLiveAccounting(t *testing.T) {
 // TestLiveScriptDirectives checks how sbatch reads a script's #SBATCH
 // lines, as a platform's scheduler environment gives its directives, which
 // SettingsFromParams reads as it does: each option of a line, split on
-// spaces or a tab, after #SBATCH with one or without; up to a #, even
-// within an option; and no line that starts otherwise, as # SBATCH,
+// spaces or a tab, after #SBATCH with one or without; #SLURM's as
+// #SBATCH's; quotes removed, and a # in them, or after a backslash, none
+// of a comment's; up to a #, even within an option, or an argument that
+// is none, as ""; and no line that starts otherwise, as # SBATCH,
 // #sbatch, or #SBATCH after spaces. A constraint no node has, which
-// sbatch refuses, shows whether it read one.
+// sbatch refuses, shows whether it read one. sbatch refuses a script of
+// DOS line breaks, which SettingsFromParams takes, deliberately, as a
+// platform's form gives text so, and its script writes the lines anew.
 func TestLiveScriptDirectives(t *testing.T) {
 	slurmtest.Required(t)
 	slurmtest.CancelJobs(t)
@@ -277,6 +281,11 @@ func TestLiveScriptDirectives(t *testing.T) {
 		"# SBATCH --constraint=nosuch":              false,
 		"#sbatch --constraint=nosuch":               false,
 		"  #SBATCH --constraint=nosuch":             false,
+		"#SLURM --comment=x --constraint=nosuch":    true,
+		"#SBATCH --constraint=\"nosuch\"":           true,
+		"#SBATCH --comment='x # y' -C nosuch":       true,
+		"#SBATCH --comment=x\\#y -C nosuch":         true,
+		"#SBATCH --comment=x \"\" -C nosuch":        false,
 	} {
 		job := &batch.Job{
 			Name: liveName("directives"), Dir: t.TempDir(), Script: []byte("#!/bin/sh\n" + script + "\nexit 0\n"), Environ: os.Environ(),
@@ -286,6 +295,13 @@ func TestLiveScriptDirectives(t *testing.T) {
 		if got := err != nil && strings.Contains(err.Error(), "Invalid feature specification"); got != read || err != nil && !got {
 			t.Errorf("%q: sbatch read the constraint: %v, want %v (%v)", script, got, read, err)
 		}
+	}
+	dos := &batch.Job{
+		Name: liveName("directives"), Dir: t.TempDir(), Script: []byte("#!/bin/sh\r\n#SBATCH --comment=x\r\nexit 0\r\n"), Environ: os.Environ(),
+		WalltimeSeconds: 90, Settings: &batch.Settings{Partition: "debug"}, Cluster: slurmtest.Cluster,
+	}
+	if _, err := s.Estimate(t.Context(), dos); err == nil || !strings.Contains(err.Error(), "DOS line breaks") {
+		t.Errorf("a script of DOS line breaks: %v", err)
 	}
 	if left := slurmtest.Jobs(t); left != "" {
 		t.Errorf("Estimate submitted %s", left)

@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/parallelworks/meridian/plan"
 	"github.com/parallelworks/meridian/problems"
@@ -49,9 +51,11 @@ const maxSchedulerDirectives = 4096
 //   - exclusive, true by default: exclusive.
 //   - (no parameter): oversubscribe, which only a directive gives.
 //   - schedulerDirectives, text of at most 4096 bytes, each line of which
-//     that isn't empty starts with #: each #SBATCH line's options, up to a
-//     #, which starts a comment, as sbatch reads them, are a directive,
-//     after ntasks's; the other lines are comments, and dropped.
+//     that isn't empty starts with #: each #SBATCH or #SLURM line's
+//     arguments, as sbatch reads a script's, quotes and escapes removed,
+//     up to an unquoted #, which starts a comment, are a directive, after
+//     ntasks's; the other lines are comments, and dropped
+//     (schedulerDirectives).
 //
 // The environment's directives win over its parameters, as the platform's
 // own script gives them after the options of its parameters, which sbatch
@@ -294,27 +298,51 @@ func paramWalltime(v any, invalid func(key, reason string) error) (int64, error)
 	return seconds, nil
 }
 
-// A directiveLine is a #SBATCH line of an environment's
-// schedulerDirectives: its options, as text, and as sbatch reads them.
+// A directiveLine is a #SBATCH or #SLURM line of an environment's
+// schedulerDirectives: its arguments as sbatch reads them, joined by
+// spaces, text, and read as getopt_long reads them, args; and the line as
+// it is written, after its magic word, said, which its problems name.
 type directiveLine struct {
-	text string
-	args []sbatchArg
+	text, said string
+	args       []sbatchArg
 }
 
-// schedulerDirectives reads an environment's schedulerDirectives, v: text
-// of at most maxSchedulerDirectives bytes, each line of which that isn't
-// empty, or spaces, starts with #, after spaces or not. Each line that
-// starts with #SBATCH holds options, up to a #, even within one, where
-// sbatch stops reading the line (TestLiveScriptDirectives), each split on
-// spaces and tabs as sbatch splits them, read as getopt_long reads them
-// (readDirective): they are a line of at most maxDirectiveLen bytes. Every
-// other line is a comment, but one that starts with #SBATCH after spaces,
-// which sbatch reads as a comment, and the platform's script may give
-// without them. Of that, of what a directive can't hold, a quote or a
-// backslash, which sbatch reads as a shell does, it is
-// member_setting_invalid, rather than read otherwise than sbatch would;
-// and of an argument getopt_long would refuse, or take for the script,
-// scheduler_directive_refused.
+// The magic words that start a line of sbatch's options in a script, in
+// every release from 21.08 to 24.11 (src/sbatch/opt.c, _opt_batch_script),
+// which reads #SLURM as #SBATCH, but that it warns of it.
+var magicWords = []string{"#SBATCH", "#SLURM"}
+
+// schedulerDirectives reads an environment's schedulerDirectives, v, as
+// sbatch reads a script's lines (_opt_batch_script and get_argument, of
+// src/sbatch/opt.c, alike in every release from 21.08 to 24.11), as the
+// platform's script gives them: text of at most maxSchedulerDirectives
+// bytes, each line of which that isn't empty, or whitespace, starts with
+// #. A line that starts with #SBATCH or #SLURM, at its first byte, holds
+// arguments: split on whitespace, C's isspace's; a backslash taking the
+// byte after it as it is, and a quote, " or ', grouping what is up to the
+// next of it; an unquoted, unescaped # ending the line, even within an
+// argument; and an argument that is none, as "" or a # alone, ending it
+// too. Every other line that starts with # is a comment.
+//
+// What sbatch would read, a member's directive can't always carry: a line
+// is scheduler_directive_refused, naming it, of a reason for each cause:
+// indented, a #SBATCH or #SLURM after whitespace, which sbatch reads as a
+// comment, and the platform's script may give without it; command, a
+// line that isn't a comment, which the platform's script would run, and
+// at which sbatch stops reading directives; control, a control character
+// but whitespace; quote, an argument with a quote or a backslash in it,
+// as sbatch reads them; space, an argument with whitespace in it, which
+// a directive, split on spaces, can't hold; long, a line whose arguments
+// are longer than a directive may be; syntax, a quote that isn't ended,
+// or an argument that starts with :, which sbatch refuses; hetjob, a
+// hetjob or packjob, which starts another component of a heterogeneous
+// job; and the reasons getopt_long gives (readArgs). Of more than
+// maxSchedulerDirectives bytes, it is member_setting_invalid, of reason
+// long.
+//
+// A line with \r\n's line break is read as with \n's, the \r being
+// whitespace, though sbatch refuses a script of DOS line breaks: a
+// platform's form gives text so, and its script writes the lines anew.
 func schedulerDirectives(member string, v any, invalid func(key, reason string) error) ([]directiveLine, error) {
 	const key = "schedulerDirectives"
 	text, ok := v.(string)
@@ -322,43 +350,131 @@ func schedulerDirectives(member string, v any, invalid func(key, reason string) 
 		return nil, invalid(key, "type")
 	}
 	if len(text) > maxSchedulerDirectives {
-		return nil, invalid(key, "value")
+		return nil, invalid(key, "long")
 	}
 	var out []directiveLine
 	for line := range strings.Lines(text) {
-		trimmed := strings.TrimSpace(line)
+		line = strings.TrimSuffix(line, "\n")
+		trimmed := strings.TrimFunc(line, cSpace)
 		if trimmed == "" {
 			continue
 		}
-		if !strings.HasPrefix(trimmed, "#") {
-			return nil, invalid(key, "value")
+		magic, rest, found := "", "", false
+		for _, w := range magicWords {
+			if rest, found = strings.CutPrefix(line, w); found {
+				magic = w
+				break
+			}
 		}
-		rest, ok := strings.CutPrefix(line, "#SBATCH")
-		if !ok {
-			// sbatch reads no #SBATCH after a space, and the platform's
-			// script may hold the line as it is, or without them.
-			if strings.HasPrefix(trimmed, "#SBATCH") {
-				return nil, invalid(key, "value")
+		if !found {
+			switch {
+			case !strings.HasPrefix(trimmed, "#"):
+				return nil, refuseDirective(member, trimmed, firstWord(trimmed), refusedCommand)
+			case slices.ContainsFunc(magicWords, func(w string) bool { return strings.HasPrefix(trimmed, w) }):
+				return nil, refuseDirective(member, trimmed, firstWord(trimmed), refusedIndented)
 			}
 			continue
 		}
-		rest, _, _ = strings.Cut(rest, "#")
-		// C's isspace, in the C locale, as sbatch splits them: never a
-		// space of Unicode's other than ASCII's.
-		d := strings.Join(strings.FieldsFunc(rest, func(r rune) bool { return strings.ContainsRune(" \t\n\v\f\r", r) }), " ")
-		if d == "" {
+		said := strings.TrimFunc(rest, cSpace)
+		args, reason, option := scriptArgs(rest)
+		switch {
+		case reason != "":
+		case slices.ContainsFunc(args, func(a string) bool {
+			return strings.ContainsFunc(a, func(r rune) bool { return unicode.IsControl(r) || r == utf8.RuneError })
+		}):
+			reason, option = refusedControl, magic
+		case len(strings.Join(args, " ")) > maxDirectiveLen:
+			reason, option = refusedLong, magic
+		}
+		if reason != "" {
+			return nil, refuseDirective(member, said, option, reason)
+		}
+		if len(args) == 0 {
 			continue
 		}
-		if !validDirective(d) {
-			return nil, invalid(key, "value")
-		}
-		args, err := readDirective(member, d)
+		opts, err := readArgs(member, said, args)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, directiveLine{d, args})
+		out = append(out, directiveLine{text: strings.Join(args, " "), said: said, args: opts})
 	}
 	return out, nil
+}
+
+// cSpace reports whether r is whitespace as C's isspace says, in the C
+// locale, as sbatch reads a script: never a space of Unicode's other than
+// ASCII's.
+func cSpace(r rune) bool { return strings.ContainsRune(" \t\n\v\f\r", r) }
+
+// firstWord is the first word of a line, which its problem names.
+func firstWord(line string) string {
+	if i := strings.IndexFunc(line, cSpace); i >= 0 {
+		return line[:i]
+	}
+	return line
+}
+
+// scriptArgs returns the arguments of a script's line, after its magic
+// word, as sbatch's get_argument reads them, one at a time, until one is
+// none; or, of what a member's directive can't carry, why, and the
+// argument, or the character, it is for (schedulerDirectives).
+func scriptArgs(line string) (args []string, reason, option string) {
+	i := 0
+	for {
+		for i < len(line) && cSpace(rune(line[i])) {
+			i++
+		}
+		rest := line[i:]
+		for _, sep := range []string{"hetjob", "packjob"} {
+			if len(rest) >= len(sep) && strings.EqualFold(rest[:len(sep)], sep) && (len(rest) == len(sep) || cSpace(rune(rest[len(sep)]))) {
+				return nil, refusedHetjob, rest[:len(sep)]
+			}
+		}
+		if strings.HasPrefix(rest, ":") {
+			return nil, refusedSyntax, ":"
+		}
+		var arg strings.Builder
+		got, quoted, escaped := false, byte(0), false
+	read:
+		for ; i < len(line); i++ {
+			c := line[i]
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+				continue
+			case quoted != 0:
+				if c == quoted {
+					quoted = 0
+					continue
+				}
+			case c == '"' || c == '\'':
+				quoted = c
+				continue
+			case cSpace(rune(c)), c == '#':
+				break read
+			}
+			arg.WriteByte(c)
+			got = true
+		}
+		if quoted != 0 {
+			return nil, refusedSyntax, string(quoted)
+		}
+		if !got {
+			return args, "", ""
+		}
+		a := arg.String()
+		switch {
+		case strings.ContainsFunc(a, cSpace):
+			return nil, refusedSpace, a
+		case strings.ContainsAny(a, `"'\`):
+			// A quote or a backslash sbatch reads as it is, which a
+			// directive can't hold.
+			return nil, refusedQuote, a
+		}
+		args = append(args, a)
+	}
 }
 
 // foldDirectives returns the member's directives of an environment's
@@ -381,25 +497,26 @@ func schedulerDirectives(member string, v any, invalid func(key, reason string) 
 // oversubscribe, as the platform's own job is refused, rather than a job
 // submitted that sbatch would refuse. Every other option is a directive's,
 // as a groups.yaml member's, refused where one would be
-// (sbatchArg.refusal): a line whose options are all kept is its own text,
-// and one of which some were taken, those that are left, in their long
-// forms. Of more directives than a member gives, it is
-// member_setting_invalid.
+// (sbatchArg.refusal), each naming the line as it is written: a line
+// whose options are all kept is its arguments, as sbatch reads them, and
+// one of which some were taken, those that are left, in their long forms.
+// Of more directives than a member gives, it is member_setting_invalid, of
+// reason many.
 func foldDirectives(member string, lines []directiveLine, settings map[string]any, ntasks *int, invalid func(key, reason string) error) ([]string, error) {
 	f := &folding{settings: settings, ntasks: ntasks, exclusiveGiven: settings["exclusive"] == true}
 	var out []string
 	for _, line := range lines {
 		var kept []string
 		for _, a := range line.args {
-			folded, ok := f.fold(a, line.text)
+			folded, ok := f.fold(a, line.said)
 			if !ok {
-				return nil, refuseDirective(member, line.text, "--"+a.name, refusedValue)
+				return nil, refuseDirective(member, line.said, "--"+a.name, refusedValue)
 			}
 			if folded {
 				continue
 			}
 			if reason := a.refusal(); reason != "" {
-				return nil, refuseDirective(member, line.text, "--"+a.name, reason)
+				return nil, refuseDirective(member, line.said, "--"+a.name, reason)
 			}
 			kept = append(kept, a.String())
 		}
@@ -419,7 +536,7 @@ func foldDirectives(member string, lines []directiveLine, settings map[string]an
 	}
 	// One of the member's directives is ntasks's.
 	if len(out) > maxDirectives-1 {
-		return nil, invalid("schedulerDirectives", "value")
+		return nil, invalid("schedulerDirectives", "many")
 	}
 	return out, nil
 }

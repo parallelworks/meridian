@@ -5617,10 +5617,30 @@ of fewer tasks than nodes only as many nodes as it has tasks;
 `cpusPerTask` is `cpus-per-task`; `walltime`, as Slurm's `--time` takes
 it, a number being minutes, is `walltime`; `account` and `qos` are
 theirs; `exclusive`, true by default, is `exclusive`; and
-`schedulerDirectives`, text of at most 4 KiB, each line of which starts
-with `#`, gives a directive of each `#SBATCH` line's options, up to a
-`#`, where `sbatch` stops reading such a line, even within an option, the
-other lines being comments. A job whose `resources:` declare `cpu`
+`schedulerDirectives`, text of at most 4 KiB (`member_setting_invalid`,
+of reason `long`), each line of which starts with `#`, gives a directive
+of each `#SBATCH` or `#SLURM` line's arguments, as `sbatch` reads a
+script's in every release from 21.08 to 24.11: `#SLURM` as `#SBATCH`;
+split on whitespace; a backslash taking the byte after it as it is, and
+a quote, `"` or `'`, grouping what is up to the next of it, which are
+removed, so that `--constraint="a100|h100"` is `--constraint=a100|h100`;
+and an unquoted, unescaped `#` ending the line, even within an argument;
+the other lines being comments. A line a directive can't carry is
+`scheduler_directive_refused`, naming the line, of a reason for each
+cause: `indented`, an `#SBATCH` or `#SLURM` after whitespace, which
+`sbatch` reads as a comment, and the platform's script may give without
+it; `command`, a line that isn't a comment, which the platform's script
+would run; `quote` and `space`, an argument that holds a quote or a
+backslash, or whitespace, as `sbatch` reads it, which a directive, split
+on spaces, can't carry; `control`, a control character; `long`, a line
+longer than a directive's 1 KiB; `syntax`, a quote that isn't ended, or
+an argument that starts with `:`, which `sbatch` refuses; and `hetjob`,
+a `hetjob` or `packjob`, which starts another component of a
+heterogeneous job. More directives than a member gives is
+`member_setting_invalid`, of reason `many`. A line ended by `\r\n`, as a
+web form gives text, is read as one ended by `\n`, the `\r` being
+whitespace, though `sbatch` refuses a script of DOS line breaks: this is
+deliberate, as the platform's script writes the lines anew. A job whose `resources:` declare `cpu`
 doesn't run on such a member, whose environment sets its tasks
 (`scheduler_directive_conflict`). A count is a whole number, or text of
 one, as `2` or `2.0`; a boolean is read as format 1 reads one elsewhere,
@@ -5632,7 +5652,7 @@ null leaves a parameter out, as blank text does of `cpusPerTask`,
 **The environment's directives win over its parameters**, as the
 platform's own script gives them after the options of its parameters, and
 `sbatch` takes the last of an option it is given more than once. Each
-option of an `#SBATCH` line is read as a member's directive is, a start
+option of a directive is read as a member's directive is, a start
 of its name, a short form, and a value after `=` or as the next argument
 among it, and one that sets what a parameter or a setting does sets it
 in their place, the last of several winning: `--ntasks` is the
@@ -5661,11 +5681,9 @@ one would be, as `--output`, `--chdir`, `--job-name`, `--array`,
 `--core-spec` and `--thread-spec`; a line some of whose options were
 taken gives the rest in their long forms. `groups.yaml`'s `directives`
 fold nothing: a member there names its settings itself, `exclusive` and
-`oversubscribe` among them, and `--oversubscribe` stays refused there. A parameter it
-doesn't take, so that a platform whose environments gain one learns of
-it, a value it can't use, a line that doesn't start with `#`, and an
-`#SBATCH` line after spaces, which `sbatch` reads as a comment and the
-platform's script may give without them, are `member_setting_invalid`,
+`oversubscribe` among them, and `--oversubscribe` stays refused there.
+A parameter it doesn't take, so that a platform whose environments gain
+one learns of it, and a value it can't use, are `member_setting_invalid`,
 of the parameter; a directive the backend refuses is
 `scheduler_directive_refused`: the environment can't be used, rather
 than a parameter of it dropped or read otherwise than the platform reads

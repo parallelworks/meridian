@@ -62,6 +62,23 @@ const (
 	// beside an --exclusive, of its exclusive or of another of its
 	// directives, which sbatch won't take together (SettingsFromParams).
 	refusedOversubscribe = "oversubscribe"
+	// The reasons of a line of a scheduler environment's
+	// schedulerDirectives that can't be a member's directive
+	// (SettingsFromParams): a #SBATCH or #SLURM line after spaces, which
+	// sbatch reads as a comment; a line that is no comment, which a
+	// platform's script would run; an argument with a quote or a
+	// backslash in it, as sbatch reads them, or with a space; a control
+	// character; a line longer than a directive may be; one sbatch can't
+	// read, of a quote it doesn't end, or an argument that starts with :;
+	// and one that starts another component of a heterogeneous job.
+	refusedIndented = "indented"
+	refusedCommand  = "command"
+	refusedQuote    = "quote"
+	refusedSpace    = "space"
+	refusedControl  = "control"
+	refusedLong     = "long"
+	refusedSyntax   = "syntax"
+	refusedHetjob   = "hetjob"
 )
 
 var (
@@ -368,17 +385,22 @@ func refuseDirective(member, d, option, reason string) error {
 }
 
 // readDirective reads the directive d of member as sbatch's getopt_long
-// would read its arguments, split on spaces: each an option in its long
+// would read its arguments, split on spaces (readArgs).
+func readDirective(member, d string) ([]sbatchArg, error) {
+	return readArgs(member, d, strings.FieldsFunc(d, func(r rune) bool { return r == ' ' }))
+}
+
+// readArgs reads args, the arguments of the directive d of member, which
+// its problems name, as sbatch's getopt_long would: each an option in its long
 // form, or a start of one's name that is no other's, with its value after
 // = or as the next argument; or short ones, with a value after them or
 // as the next argument, or several that take none together, as -Hv. It
 // returns the options, in order; or scheduler_directive_refused, for the
 // first argument getopt_long would refuse, or take for the script. Which
 // of the options a member can give, it leaves to its caller.
-func readDirective(member, d string) ([]sbatchArg, error) {
+func readArgs(member, d string, args []string) ([]sbatchArg, error) {
 	refuse := func(option, reason string) error { return refuseDirective(member, d, option, reason) }
 	var opts []sbatchArg
-	args := strings.FieldsFunc(d, func(r rune) bool { return r == ' ' })
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		// The value of an option that takes one, as getopt_long takes it:

@@ -109,7 +109,9 @@ func TestSettingsFromParams(t *testing.T) {
 		{`{"walltime":"0:90:00"}`, with(func(s *envSettings) { s.WalltimeSeconds = 5400 })},
 		{`{"walltime":"366-0"}`, with(func(s *envSettings) { s.WalltimeSeconds = maxWalltime })},
 		// Directives: lines of spaces and tabs, as sbatch splits them; a
-		// line's comment, from a # within an option on; CRLF's lines; the
+		// line's comment, from a # within an option on; CRLF's lines,
+		// deliberately, though sbatch refuses a script of them, as a
+		// platform's form gives text so, and its script writes it anew; the
 		// bare #SBATCH, of nothing; a #SBATCH that sbatch doesn't take, in
 		// another case, or after # and a space, a comment, as is one
 		// after spaces (TestLiveScriptDirectives).
@@ -203,27 +205,19 @@ func TestSettingsFromParamsRefuses(t *testing.T) {
 		`{"exclusive":" true"}`: {"exclusive", "value"},
 		// Blank counts and times are refused; a blank cpusPerTask is left
 		// out, as an account is.
-		`{"ntasks":""}`:                                     {"ntasks", "value"},
-		`{"ntasks":"  "}`:                                   {"ntasks", "value"},
-		`{"numNodes":"2.5"}`:                                {"numNodes", "value"},
-		`{"numNodes":"1e1"}`:                                {"numNodes", "value"},
-		`{"numNodes":"0x2"}`:                                {"numNodes", "value"},
-		`{"schedulerDirectives":1}`:                         {"schedulerDirectives", "type"},
-		`{"schedulerDirectives":[]}`:                        {"schedulerDirectives", "type"},
-		`{"schedulerDirectives":"--constraint=ib"}`:         {"schedulerDirectives", "value"},
-		`{"schedulerDirectives":"#SBATCH -C ib\nhostname"}`: {"schedulerDirectives", "value"},
+		`{"ntasks":""}`:              {"ntasks", "value"},
+		`{"ntasks":"  "}`:            {"ntasks", "value"},
+		`{"numNodes":"2.5"}`:         {"numNodes", "value"},
+		`{"numNodes":"1e1"}`:         {"numNodes", "value"},
+		`{"numNodes":"0x2"}`:         {"numNodes", "value"},
+		`{"schedulerDirectives":1}`:  {"schedulerDirectives", "type"},
+		`{"schedulerDirectives":[]}`: {"schedulerDirectives", "type"},
 		// sbatch reads no #SBATCH after spaces, which the platform's script
 		// may leave out.
-		`{"schedulerDirectives":"#SBATCH -C ib\n  #SBATCH -k"}`:                                    {"schedulerDirectives", "value"},
-		`{"schedulerDirectives":"#SBATCH --comment=\"a b\""}`:                                      {"schedulerDirectives", "value"},
-		`{"schedulerDirectives":"#SBATCH --comment='a b'"}`:                                        {"schedulerDirectives", "value"},
-		`{"schedulerDirectives":"#SBATCH --comment=a\\\\#b"}`:                                      {"schedulerDirectives", "value"},
-		`{"schedulerDirectives":"#SBATCH --comment=a\u0085b"}`:                                     {"schedulerDirectives", "value"},
-		`{"schedulerDirectives":"#SBATCH --comment=` + strings.Repeat("x", maxDirectiveLen) + `"}`: {"schedulerDirectives", "value"},
 		// More than 4096 bytes, though each line is a comment.
-		`{"schedulerDirectives":"` + lines(maxSchedulerDirectives/8+1, "# 45678") + `"}`: {"schedulerDirectives", "value"},
+		`{"schedulerDirectives":"` + lines(maxSchedulerDirectives/8+1, "# 45678") + `"}`: {"schedulerDirectives", "long"},
 		// More directives than a member gives, with ntasks's.
-		`{"schedulerDirectives":"` + lines(maxDirectives, "#SBATCH -k") + `"}`: {"schedulerDirectives", "value"},
+		`{"schedulerDirectives":"` + lines(maxDirectives, "#SBATCH -k") + `"}`: {"schedulerDirectives", "many"},
 		`{"partition":"x","schedulerDirectives":"--x"}`:                        {"partition", "unknown"},
 	} {
 		_, err := SettingsFromParams("env", "debug", paramsOf(t, params))
@@ -254,17 +248,45 @@ func TestSettingsFromParamsRefuses(t *testing.T) {
 	// of a task, of the parameter or of a directive.
 	for params, want := range map[string][3]string{
 		`{"schedulerDirectives":"#SBATCH -C ib\n#SBATCH --output=/tmp/x"}`: {"--output=/tmp/x", "--output", "meridian"},
-		`{"schedulerDirectives":"#SBATCH -N 2 --output=/tmp/x"}`:           {"-N 2 --output=/tmp/x", "--output", "meridian"},
-		`{"schedulerDirectives":"#SBATCH --chdir=/tmp"}`:                   {"--chdir=/tmp", "--chdir", "meridian"},
-		`{"schedulerDirectives":"#SBATCH -J x"}`:                           {"-J x", "--job-name", "meridian"},
-		`{"schedulerDirectives":"#SBATCH -a 1-2"}`:                         {"-a 1-2", "--array", "meridian"},
-		`{"schedulerDirectives":"#SBATCH --dependency=afterok:1"}`:         {"--dependency=afterok:1", "--dependency", "meridian"},
-		`{"schedulerDirectives":"#SBATCH --export=NONE"}`:                  {"--export=NONE", "--export", "environment"},
-		`{"schedulerDirectives":"#SBATCH --wrap=x"}`:                       {"--wrap=x", "--wrap", "meridian"},
-		`{"schedulerDirectives":"#SBATCH -H"}`:                             {"-H", "--hold", "meridian"},
-		`{"schedulerDirectives":"#SBATCH --time-min=5"}`:                   {"--time-min=5", "--time-min", "meridian"},
-		`{"schedulerDirectives":"#SBATCH --core-spec=1"}`:                  {"--core-spec=1", "--core-spec", "exclusive"},
-		`{"schedulerDirectives":"#SBATCH --thread-spec=1"}`:                {"--thread-spec=1", "--thread-spec", "exclusive"},
+		// #SLURM's lines are sbatch's directives, as #SBATCH's are.
+		`{"schedulerDirectives":"#SLURM --output=/tmp/x"}`: {"--output=/tmp/x", "--output", "meridian"},
+		// A line a member's directive can't carry, named as it is written,
+		// for what is wrong with it: a line that is no comment, which the
+		// platform's script would run; a #SBATCH or #SLURM after
+		// whitespace, which sbatch reads as a comment; an argument with a
+		// space, or a quote or a backslash, as sbatch reads its quotes and
+		// escapes; a control character; a line longer than a directive; a
+		// quote that isn't ended, or an argument that starts with :, which
+		// sbatch refuses; and hetjob or packjob, which start another
+		// component of a heterogeneous job.
+		`{"schedulerDirectives":"--constraint=ib"}`:                                                {"--constraint=ib", "--constraint=ib", "command"},
+		`{"schedulerDirectives":"#SBATCH -C ib\nhostname -f"}`:                                     {"hostname -f", "hostname", "command"},
+		`{"schedulerDirectives":"#SBATCH -C ib\n  #SBATCH -k"}`:                                    {"#SBATCH -k", "#SBATCH", "indented"},
+		`{"schedulerDirectives":"\t#SLURM -k"}`:                                                    {"#SLURM -k", "#SLURM", "indented"},
+		`{"schedulerDirectives":"#SBATCH --comment=\"a b\" -k"}`:                                   {`--comment="a b" -k`, "--comment=a b", "space"},
+		`{"schedulerDirectives":"#SBATCH --comment='a#b c'"}`:                                      {`--comment='a#b c'`, "--comment=a#b c", "space"},
+		`{"schedulerDirectives":"#SBATCH --comment=a\\ b"}`:                                        {`--comment=a\ b`, "--comment=a b", "space"},
+		`{"schedulerDirectives":"#SBATCH --comment=a\\\"b"}`:                                       {`--comment=a\"b`, `--comment=a"b`, "quote"},
+		`{"schedulerDirectives":"#SBATCH --comment=\"a'b\""}`:                                      {`--comment="a'b"`, `--comment=a'b`, "quote"},
+		`{"schedulerDirectives":"#SBATCH --comment=a\\\\b"}`:                                       {`--comment=a\\b`, `--comment=a\b`, "quote"},
+		`{"schedulerDirectives":"#SBATCH --comment=a\u0085b"}`:                                     {"--comment=a\u0085b", "#SBATCH", "control"},
+		`{"schedulerDirectives":"#SLURM --comment=a\u0007b"}`:                                      {"--comment=a\u0007b", "#SLURM", "control"},
+		`{"schedulerDirectives":"#SBATCH --comment=\"x"}`:                                          {`--comment="x`, `"`, "syntax"},
+		`{"schedulerDirectives":"#SBATCH -C :x"}`:                                                  {"-C :x", ":", "syntax"},
+		`{"schedulerDirectives":"#SBATCH -N 1\n#SBATCH hetjob\n#SBATCH -N 2"}`:                     {"hetjob", "hetjob", "hetjob"},
+		`{"schedulerDirectives":"#SBATCH -C ib PackJob"}`:                                          {"-C ib PackJob", "PackJob", "hetjob"},
+		`{"schedulerDirectives":"#SBATCH --comment=` + strings.Repeat("x", maxDirectiveLen) + `"}`: {"--comment=" + strings.Repeat("x", maxDirectiveLen), "#SBATCH", "long"},
+		`{"schedulerDirectives":"#SBATCH -N 2 --output=/tmp/x"}`:                                   {"-N 2 --output=/tmp/x", "--output", "meridian"},
+		`{"schedulerDirectives":"#SBATCH --chdir=/tmp"}`:                                           {"--chdir=/tmp", "--chdir", "meridian"},
+		`{"schedulerDirectives":"#SBATCH -J x"}`:                                                   {"-J x", "--job-name", "meridian"},
+		`{"schedulerDirectives":"#SBATCH -a 1-2"}`:                                                 {"-a 1-2", "--array", "meridian"},
+		`{"schedulerDirectives":"#SBATCH --dependency=afterok:1"}`:                                 {"--dependency=afterok:1", "--dependency", "meridian"},
+		`{"schedulerDirectives":"#SBATCH --export=NONE"}`:                                          {"--export=NONE", "--export", "environment"},
+		`{"schedulerDirectives":"#SBATCH --wrap=x"}`:                                               {"--wrap=x", "--wrap", "meridian"},
+		`{"schedulerDirectives":"#SBATCH -H"}`:                                                     {"-H", "--hold", "meridian"},
+		`{"schedulerDirectives":"#SBATCH --time-min=5"}`:                                           {"--time-min=5", "--time-min", "meridian"},
+		`{"schedulerDirectives":"#SBATCH --core-spec=1"}`:                                          {"--core-spec=1", "--core-spec", "exclusive"},
+		`{"schedulerDirectives":"#SBATCH --thread-spec=1"}`:                                        {"--thread-spec=1", "--thread-spec", "exclusive"},
 		// --oversubscribe beside an --exclusive, which sbatch refuses in
 		// either order: the parameter's, which the platform's script gives,
 		// and a directive's, before it or after it, of any value.
@@ -298,7 +320,7 @@ func TestSettingsFromParamsRefuses(t *testing.T) {
 	} {
 		_, err := SettingsFromParams("env", "debug", paramsOf(t, params))
 		got := kindtest.Want(t, err, problems.SchedulerDirectiveRefused)
-		if got.Params["directive"] != want[0] || got.Params["option"] != want[1] || got.Params["reason"] != want[2] || got.Params["member"] != "env" {
+		if got.Params["directive"] != batch.Said(want[0]) || got.Params["option"] != batch.Said(want[1]) || got.Params["reason"] != want[2] || got.Params["member"] != "env" {
 			t.Errorf("%s: params %v, want %v", params, got.Params, want)
 		}
 	}
@@ -379,6 +401,17 @@ func TestSettingsFromParamsFolds(t *testing.T) {
 		`{"schedulerDirectives":"#SBATCH --exclusive=oversubscribe"}`:                                        with(func(s *envSettings) { s.Exclusive, s.Oversubscribe = false, true }),
 		`{"exclusive":false,"schedulerDirectives":"#SBATCH --exclusive=Oversubscribe"}`:                      with(func(s *envSettings) { s.Exclusive, s.Oversubscribe = false, true }),
 		`{"exclusive":false,"schedulerDirectives":"#SBATCH --exclusive=oversubscribe\n#SBATCH --exclusive"}`: defaults,
+		// #SLURM's lines are directives, as #SBATCH's; quotes and escapes
+		// are read as sbatch reads them, where what they give holds no
+		// whitespace, a # in quotes or after a backslash being none of a
+		// comment's; and an argument that is none, as "", ends the line,
+		// as in sbatch.
+		`{"schedulerDirectives":"#SLURM -p gpu\n#SLURM -C ib"}`:        with(func(s *envSettings) { s.Partition, s.directives = "gpu", append(s.directives, "-C ib") }),
+		`{"schedulerDirectives":"#SBATCH --constraint=\"a100|h100\""}`: with(func(s *envSettings) { s.directives = append(s.directives, "--constraint=a100|h100") }),
+		`{"schedulerDirectives":"#SBATCH --comment='x#y' -C ib"}`:      with(func(s *envSettings) { s.directives = append(s.directives, "--comment=x#y -C ib") }),
+		`{"schedulerDirectives":"#SBATCH --comment=a\\#b"}`:            with(func(s *envSettings) { s.directives = append(s.directives, "--comment=a#b") }),
+		`{"schedulerDirectives":"#SBATCH -C ib \"\" --output=/tmp/x"}`: with(func(s *envSettings) { s.directives = append(s.directives, "-C ib") }),
+		`{"schedulerDirectives":"#SBATCH -\"N\" '2'"}`:                 nodes(2),
 		// What else a line gives stays a directive: in its long form where
 		// some of it was taken, as a bundle's, and as it is where none was.
 		`{"schedulerDirectives":"#SBATCH -N 2 -C ib -t 10"}`: with(func(s *envSettings) {
