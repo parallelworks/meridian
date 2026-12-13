@@ -308,15 +308,21 @@ func TestLiveScriptDirectives(t *testing.T) {
 	}
 }
 
-// TestLiveExclusive checks that sbatch won't take --oversubscribe beside
-// --exclusive, whichever gives which, the member's exclusive on the
-// command line, as Meridian gives it, or the script's own lines, as a
-// platform's script gives an environment's directives after its
-// parameters' options; and takes each alone. SettingsFromParams so
-// refuses an environment's --oversubscribe beside its exclusive, and
-// where it isn't exclusive, gives the member's oversubscribe, which sbatch
-// takes, and gives the job as the platform's script would:
-// OverSubscribe=YES.
+// TestLiveExclusive checks that sbatch, of make test-slurm's 23.11, won't
+// take --oversubscribe beside --exclusive, whichever gives which, the
+// member's exclusive on the command line, as Meridian gives it, or the
+// script's own lines, as a platform's script gives an environment's
+// directives after its parameters' options; and takes each alone, and
+// --exclusive=oversubscribe after the platform's --exclusive, both lines
+// of the script, as an environment whose exclusive is true gives it there,
+// whose job is OverSubscribe=YES. SettingsFromParams so refuses an
+// environment's --oversubscribe beside its exclusive, and where it isn't
+// exclusive, gives the member's oversubscribe, which sbatch takes, and
+// gives the job as the platform's script would: OverSubscribe=YES. sbatch
+// refuses the pair from 23.11 (_validate_share_options, of 23.11 and
+// 24.11): on 21.08 to 23.02, where the last of them wins, the platform's
+// job runs oversubscribed, and Meridian, which refuses the pair on every
+// release, refuses it, a divergence the design says.
 func TestLiveExclusive(t *testing.T) {
 	slurmtest.Required(t)
 	slurmtest.CancelJobs(t)
@@ -330,7 +336,7 @@ func TestLiveExclusive(t *testing.T) {
 		{"#SBATCH --exclusive\n#SBATCH --oversubscribe", false, true},
 		{"#SBATCH -s\n#SBATCH --exclusive=user", false, true},
 		{"#SBATCH -s", false, false},
-		{"#SBATCH --exclusive=oversubscribe", true, false},
+		{"#SBATCH --exclusive\n#SBATCH --exclusive=oversubscribe", false, false},
 	} {
 		job := &batch.Job{
 			Name: liveName("exclusive"), Dir: t.TempDir(), Script: []byte("#!/bin/sh\n" + tc.script + "\nexit 0\n"), Environ: os.Environ(),
@@ -344,6 +350,22 @@ func TestLiveExclusive(t *testing.T) {
 	if left := slurmtest.Jobs(t); left != "" {
 		t.Errorf("Estimate submitted %s", left)
 	}
+
+	// The platform's own job of an environment whose exclusive is true, of
+	// --exclusive=oversubscribe, the last --exclusive winning.
+	platform := t.TempDir()
+	pid, err := s.Submit(t.Context(), &batch.Job{
+		Name: liveName("oversubscribe"), Dir: platform, Script: []byte("#!/bin/sh\n#SBATCH --exclusive\n#SBATCH --exclusive=oversubscribe\n" + waitRelease), Environ: os.Environ(),
+		WalltimeSeconds: 120, Settings: &batch.Settings{Partition: "debug"}, Cluster: slurmtest.Cluster,
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Cancel(context.WithoutCancel(t.Context()), pid) })
+	if job := slurmtest.Scontrol(t, "show", "job", pid); !slices.Contains(strings.Fields(job), "OverSubscribe=YES") {
+		t.Errorf("the platform's job of --exclusive=oversubscribe is %s", job)
+	}
+	release(t, platform)
 
 	// The job Meridian submits of an environment that isn't exclusive, whose
 	// directives give -s.

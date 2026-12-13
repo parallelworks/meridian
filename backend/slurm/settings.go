@@ -110,8 +110,9 @@ func (*Scheduler) Settings(member string, raw jsontext.Value) (*batch.Settings, 
 		}
 	}
 	s.TasksPerNode = tasksPerNode(s)
-	// sbatch won't take --oversubscribe beside --exclusive, in either
-	// order (TestLiveExclusive).
+	// sbatch, from 23.11, won't take --oversubscribe beside --exclusive,
+	// in either order (TestLiveExclusive), and Meridian refuses the two on
+	// every release.
 	if s.Exclusive && s.Oversubscribe {
 		return nil, invalid("oversubscribe", "exclusive")
 	}

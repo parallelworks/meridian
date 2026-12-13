@@ -229,7 +229,8 @@ func TestSettings(t *testing.T) {
 		`{"host":"[fd00::5]"}`:        {"host", "value"},
 		`{"exclusive":"yes"}`:         {"exclusive", "type"},
 		`{"oversubscribe":1}`:         {"oversubscribe", "type"},
-		// sbatch won't take --oversubscribe beside --exclusive.
+		// sbatch, from 23.11, won't take --oversubscribe beside
+		// --exclusive, and Meridian refuses the two on every release.
 		`{"exclusive":true,"oversubscribe":true}`: {"oversubscribe", "exclusive"},
 		`{"walltime":"1y"}`:                       {"walltime", "value"},
 		`{"walltime":0}`:                          {"walltime", "value"},

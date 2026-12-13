@@ -63,10 +63,11 @@ const maxSchedulerDirectives = 4096
 // one of the member's settings, sets, --ntasks, --cpus-per-task, --time,
 // --nodes, --account, --qos, --reservation, --partition, --exclusive, and
 // --oversubscribe, sets it in their place, the last of several winning,
-// but that sbatch won't take --oversubscribe beside any --exclusive, which
-// the platform's script gives where exclusive is true, as of sbatch's
-// options, each read as getopt_long reads it, a start of its name, a short
-// form, and its value after = or as the next argument among it. Every
+// as of sbatch's options, each read as getopt_long reads it, a start of
+// its name, a short form, and its value after = or as the next argument
+// among it; but that --oversubscribe beside any --exclusive, which the
+// platform's script gives where exclusive is true, is refused, as sbatch
+// refuses the two from 23.11, on every release. Every
 // other option is a directive, as a groups.yaml member's, refused where
 // one would be, as --output, --chdir or --array.
 //
@@ -490,12 +491,16 @@ func scriptArgs(line string) (args []string, reason, option string) {
 // oversubscribe; and --oversubscribe, as oversubscribe. A value of one
 // that the setting can't hold, as a range of nodes, a time of no limit, or
 // --exclusive=user, is scheduler_directive_refused, of reason value,
-// rather than left out. sbatch won't take --oversubscribe beside an
-// --exclusive of any value, whichever comes last (TestLiveExclusive), of
-// which the platform's script gives one where exclusive is true: such an
+// rather than left out. sbatch, from 23.11, won't take --oversubscribe
+// beside an --exclusive of any value, whichever comes last
+// (TestLiveExclusive; _validate_share_options, of 23.11 and 24.11, not of
+// 21.08, 22.05 or 23.02, whose sbatch takes the last of the two), of which
+// the platform's script gives one where exclusive is true: such an
 // environment's --oversubscribe is scheduler_directive_refused, of reason
-// oversubscribe, as the platform's own job is refused, rather than a job
-// submitted that sbatch would refuse. Every other option is a directive's,
+// oversubscribe, as the platform's own job is refused there, rather than
+// a job submitted that sbatch would refuse. Meridian refuses it on every
+// release: on 21.08 to 23.02 the platform's job runs oversubscribed where
+// Meridian refuses it, a divergence the design says. Every other option is a directive's,
 // as a groups.yaml member's, refused where one would be
 // (sbatchArg.refusal), each naming the line as it is written: a line
 // whose options are all kept is its arguments, as sbatch reads them, and

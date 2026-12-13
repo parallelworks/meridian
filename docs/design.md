@@ -5550,8 +5550,10 @@ alias's, in the user's `ssh_config`.
 **Its settings** name each as Slurm's own option does: `partition`, or
 the cluster's default; `account`, `qos` and `reservation`; `nodes`, how
 many a job asks for; `exclusive`, for whole nodes; `oversubscribe`, to
-share a node's CPUs with other jobs where the partition lets it, never
-beside `exclusive`, which `sbatch` won't take `--oversubscribe` beside
+share a node's CPUs with other jobs where the partition lets it, so that
+the CPUs a job's `resources:` declare may be cores other jobs share too,
+never beside `exclusive`, which `sbatch` won't take `--oversubscribe`
+beside from 23.11, and Meridian on any release
 (`member_setting_invalid`); `cpus-per-task`, the
 CPUs of each of a job's tasks (`--cpus-per-task`), which a job that
 declares its `cpu` would set too, and so doesn't run on the member
@@ -5669,13 +5671,17 @@ value or of `exclusive`, is `exclusive`; and `--oversubscribe`, and
 the setting can't hold, as a range of nodes, a time of no limit,
 `--exclusive=user`, or a list of partitions, is
 `scheduler_directive_refused`, of reason `value`, rather than left out.
-`sbatch` won't take `--oversubscribe` beside an `--exclusive` of any
-value, whichever comes last, and the platform's script gives one where
-the environment's `exclusive` is true, its default: such an environment's
-`--oversubscribe`, beside its `exclusive` or a directive's `--exclusive`,
-is `scheduler_directive_refused`, of reason `oversubscribe`, as the
-platform's own job is refused, rather than a job submitted that `sbatch`
-would refuse. Every
+`sbatch`, from 23.11, won't take `--oversubscribe` beside an
+`--exclusive` of any value, whichever comes last, and the platform's
+script gives one where the environment's `exclusive` is true, its
+default: such an environment's `--oversubscribe`, beside its `exclusive`
+or a directive's `--exclusive`, is `scheduler_directive_refused`, of
+reason `oversubscribe`, as the platform's own job is refused there,
+rather than a job submitted that `sbatch` would refuse. Meridian refuses
+it on every release, though `sbatch` of 21.08, 22.05 and 23.02 takes the
+last of the two: there, the platform's job runs oversubscribed, and
+Meridian refuses it, a divergence kept so that one rule holds whatever
+the release. Every
 other option is a directive, as a `groups.yaml` member's, refused where
 one would be, as `--output`, `--chdir`, `--job-name`, `--array`,
 `--dependency`, `--export`, `--wrap`, `--hold`, `--time-min`,
