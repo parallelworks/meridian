@@ -407,3 +407,23 @@ func TestNodeProblem(t *testing.T) {
 		}
 	}
 }
+
+// TestEstimateKeySettings checks that each of a member's settings that
+// sbatch is given keys an estimate, so that members that differ only in
+// one don't share one: a setting the key left out would have a member's
+// job estimated as another's.
+func TestEstimateKeySettings(t *testing.T) {
+	t.Parallel()
+	keys := map[string]string{}
+	for name, s := range map[string]Settings{
+		"none": {}, "partition": {Partition: "p"}, "account": {Account: "a"}, "qos": {QOS: "q"}, "reservation": {Reservation: "r"},
+		"nodes": {Nodes: 2}, "exclusive": {Exclusive: true}, "oversubscribe": {Oversubscribe: true}, "cpus-per-task": {CPUsPerTask: 2},
+		"gpu-type": {GPUType: "a100"}, "directives": {Directives: []Directive{{Text: "-C ib", Args: []string{"--constraint=ib"}}}},
+	} {
+		key := estimateKey(&Job{Settings: &s}, 60)
+		if other, ok := keys[key]; ok {
+			t.Errorf("%s and %s key the same estimate", name, other)
+		}
+		keys[key] = name
+	}
+}
