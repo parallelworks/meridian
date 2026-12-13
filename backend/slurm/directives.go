@@ -300,27 +300,76 @@ func validDirective(d string) bool {
 }
 
 // parseDirective reads the directive d of member as sbatch's getopt_long
+// would read its arguments, split on spaces (readDirective). It returns
+// the directive with the arguments that give sbatch the same options, each
+// in its long form with its value after =, so that sbatch reads each as it
+// was read here, whatever its release; or scheduler_directive_refused, for
+// the first argument that can't be one (sbatchOptions).
+func parseDirective(member, d string) (batch.Directive, error) {
+	dir := batch.Directive{Text: d}
+	args, err := readDirective(member, d)
+	if err != nil {
+		return dir, err
+	}
+	for _, a := range args {
+		if reason := a.refusal(); reason != "" {
+			return dir, refuseDirective(member, d, "--"+a.name, reason)
+		}
+		dir.Args = append(dir.Args, a.String())
+		for _, r := range sbatchOptions[a.name].sets {
+			if !slices.Contains(dir.Sets, r) {
+				dir.Sets = append(dir.Sets, r)
+			}
+		}
+	}
+	return dir, nil
+}
+
+// An sbatchArg is one of sbatch's options as a directive gives it: its
+// long name, and its value, or nil for none.
+type sbatchArg struct {
+	name  string
+	value *string
+}
+
+// String is a in its long form, with its value after =.
+func (a sbatchArg) String() string {
+	if a.value == nil {
+		return "--" + a.name
+	}
+	return "--" + a.name + "=" + *a.value
+}
+
+// refusal returns why a member's directive can't give a, as
+// scheduler_directive_refused's reason says it, or "" where it can.
+func (a sbatchArg) refusal() string {
+	opt := sbatchOptions[a.name]
+	if opt.refused != "" {
+		return opt.refused
+	}
+	if opt.prints != nil && a.value != nil && opt.prints(*a.value) {
+		return refusedOutput
+	}
+	return ""
+}
+
+// refuseDirective returns scheduler_directive_refused of the directive d
+// of member, for its option, for reason.
+func refuseDirective(member, d, option, reason string) error {
+	return problems.SchedulerDirectiveRefused.Problem(problems.Params{"member": member, "directive": batch.Said(d), "option": batch.Said(option), "reason": reason})
+}
+
+// readDirective reads the directive d of member as sbatch's getopt_long
 // would read its arguments, split on spaces: each an option in its long
 // form, or a start of one's name that is no other's, with its value after
 // = or as the next argument; or short ones, with a value after them or
 // as the next argument, or several that take none together, as -Hv. It
-// returns the directive with the arguments that give sbatch the same
-// options, each in its long form with its value after =, so that sbatch
-// reads each as it was read here, whatever its release; or
-// scheduler_directive_refused, for the first argument that can't be one
-// (sbatchOptions).
-func parseDirective(member, d string) (batch.Directive, error) {
-	dir := batch.Directive{Text: d}
-	refuse := func(option, reason string) error {
-		return problems.SchedulerDirectiveRefused.Problem(problems.Params{"member": member, "directive": batch.Said(d), "option": batch.Said(option), "reason": reason})
-	}
-	// What getopt_long would refuse, or take for the script, first, of
-	// any of its arguments; then what a member can't give.
-	type option struct {
-		name  string
-		value *string
-	}
-	var opts []option
+// returns the options, in order; or scheduler_directive_refused, for the
+// first argument getopt_long would refuse, or take for the script. Which
+// of the options a member can give, it leaves to its caller.
+func readDirective(member, d string) ([]sbatchArg, error) {
+	refuse := func(option, reason string) error { return refuseDirective(member, d, option, reason) }
+	var opts []sbatchArg
 	args := strings.FieldsFunc(d, func(r rune) bool { return r == ' ' })
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -340,27 +389,27 @@ func parseDirective(member, d string) (batch.Directive, error) {
 		case arg == "--":
 			// sbatch takes the argument after --, of the directive's or of
 			// Meridian's own, as its script, and the rest as its arguments.
-			return dir, refuse(arg, refusedEnd)
+			return nil, refuse(arg, refusedEnd)
 		case arg == "-" || !strings.HasPrefix(arg, "-"):
 			// sbatch takes the first argument that isn't an option as its
 			// script, and the rest as its arguments.
-			return dir, refuse(arg, refusedOperand)
+			return nil, refuse(arg, refusedOperand)
 		case strings.HasPrefix(arg, "--"):
 			name, v, eq := strings.Cut(arg[2:], "=")
 			full, reason := resolve(name)
 			if reason != "" {
-				return dir, refuse("--"+name, reason)
+				return nil, refuse("--"+name, reason)
 			}
-			o := option{name: full}
+			o := sbatchArg{name: full}
 			switch sbatchOptions[full].arg {
 			case noArg:
 				if eq {
-					return dir, refuse("--"+full, refusedArgument)
+					return nil, refuse("--"+full, refusedArgument)
 				}
 			case requiredArg:
 				var ok bool
 				if o.value, ok = value(v, eq); !ok {
-					return dir, refuse("--"+full, refusedArgument)
+					return nil, refuse("--"+full, refusedArgument)
 				}
 			case optionalArg:
 				if eq {
@@ -376,13 +425,13 @@ func parseDirective(member, d string) (batch.Directive, error) {
 			for j := 0; j < len(letters); j++ {
 				full, ok := sbatchShort[letters[j]]
 				if !ok {
-					return dir, refuse("-"+letters[j:j+1], refusedUnknown)
+					return nil, refuse("-"+letters[j:j+1], refusedUnknown)
 				}
-				o, rest := option{name: full}, letters[j+1:]
+				o, rest := sbatchArg{name: full}, letters[j+1:]
 				switch sbatchOptions[full].arg {
 				case requiredArg:
 					if o.value, ok = value(rest, rest != ""); !ok {
-						return dir, refuse("--"+full, refusedArgument)
+						return nil, refuse("--"+full, refusedArgument)
 					}
 					j = len(letters)
 				case optionalArg:
@@ -394,26 +443,7 @@ func parseDirective(member, d string) (batch.Directive, error) {
 			}
 		}
 	}
-	for _, o := range opts {
-		opt := sbatchOptions[o.name]
-		if opt.refused != "" {
-			return dir, refuse("--"+o.name, opt.refused)
-		}
-		if opt.prints != nil && o.value != nil && opt.prints(*o.value) {
-			return dir, refuse("--"+o.name, refusedOutput)
-		}
-		a := "--" + o.name
-		if o.value != nil {
-			a += "=" + *o.value
-		}
-		dir.Args = append(dir.Args, a)
-		for _, r := range opt.sets {
-			if !slices.Contains(dir.Sets, r) {
-				dir.Sets = append(dir.Sets, r)
-			}
-		}
-	}
-	return dir, nil
+	return opts, nil
 }
 
 // resolve returns the option of sbatch's that name names, as getopt_long
