@@ -464,8 +464,8 @@ func TestDirectivesUnfolded(t *testing.T) {
 
 // TestTasksPerNode checks the most tasks a node of a member's job runs,
 // as its directives set them, the last of each winning: --ntasks-per-node,
-// or --tasks-per-node; or else --ntasks over the nodes, the nodes no more
-// than the tasks, rounded up; or else none, for one.
+// or --tasks-per-node; or else --ntasks over the nodes, rounded up; or
+// else none, for one.
 func TestTasksPerNode(t *testing.T) {
 	t.Parallel()
 	for settings, want := range map[string]int{

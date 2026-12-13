@@ -122,8 +122,9 @@ func (*Scheduler) Settings(member string, raw jsontext.Value) (*batch.Settings, 
 // tasksPerNode returns the most tasks a node of a job of s runs, as its
 // directives set them, the last of each winning: --ntasks-per-node, or
 // --tasks-per-node, its other name; or else --ntasks over the nodes,
-// which sbatch makes no more than the tasks, rounded up, as a node runs
-// at least as many as the others share; or else 0, for one.
+// rounded up, as some node runs at least as many as the others share, and
+// one where there are fewer tasks than nodes, which sbatch then gives the
+// job only as many of as it has tasks; or else 0, for one.
 func tasksPerNode(s *batch.Settings) int {
 	perNode, ntasks := 0, 0
 	for _, d := range s.Directives {
@@ -144,7 +145,7 @@ func tasksPerNode(s *batch.Settings) int {
 	if perNode > 0 || ntasks == 0 {
 		return perNode
 	}
-	nodes := min(max(s.Nodes, 1), ntasks)
+	nodes := max(s.Nodes, 1)
 	return (ntasks + nodes - 1) / nodes
 }
 

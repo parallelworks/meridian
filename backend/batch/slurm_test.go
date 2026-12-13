@@ -448,7 +448,7 @@ func TestSlurmCPUsPerTask(t *testing.T) {
 
 	// A node holds cpus-per-task times the tasks it runs, of a job that
 	// declares nothing: one, or --ntasks-per-node, or --ntasks over the
-	// nodes, rounded up, the nodes no more than the tasks.
+	// nodes, rounded up.
 	for settings, asks := range map[string]int64{
 		`{"cpus-per-task":4}`: 4000,
 		`{"cpus-per-task":1,"nodes":2,"directives":["--ntasks=5"]}`: 3000,
