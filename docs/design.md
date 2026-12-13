@@ -5622,8 +5622,12 @@ with `#`, gives a directive of each `#SBATCH` line's options, up to a
 `#`, where `sbatch` stops reading such a line, even within an option, the
 other lines being comments. A job whose `resources:` declare `cpu`
 doesn't run on such a member, whose environment sets its tasks
-(`scheduler_directive_conflict`). A number is one, or text of one; a
-boolean is one, or text of one; and a null leaves a parameter out.
+(`scheduler_directive_conflict`). A count is a whole number, or text of
+one, as `2` or `2.0`; a boolean is read as format 1 reads one elsewhere,
+as `strconv.ParseBool` reads text, a number being true but for 0; and a
+null leaves a parameter out, as blank text does of `cpusPerTask`,
+`account` and `qos`, though not of `numNodes`, `ntasks`, `walltime` or
+`exclusive`, which is refused.
 
 **The environment's directives win over its parameters**, as the
 platform's own script gives them after the options of its parameters, and

@@ -66,8 +66,10 @@ const maxSchedulerDirectives = 4096
 // other option is a directive, as a groups.yaml member's, refused where
 // one would be, as --output, --chdir or --array.
 //
-// A number is a whole one, or text of one; a boolean is true or false, or
-// text of one; null is a parameter left out, as "" is an account or a QoS. A
+// A count is a whole number, or text of one, as 2 or 2.0; a boolean is
+// read as format 1 reads one (plan.ParseBool); null is a parameter left
+// out, and so is blank text of cpusPerTask, account or qos, but not of
+// numNodes, ntasks, walltime or exclusive, which is refused. A
 // key it doesn't take, a value of another type, or one it can't use, is
 // member_setting_invalid, of the first such key, as they sort, by its
 // name in params, as is a line of schedulerDirectives that doesn't start
@@ -113,7 +115,10 @@ func SettingsFromParams(member, partition string, params plan.Data) (jsontext.Va
 		case "ntasks":
 			ntasks, err = paramCount(v, key, invalid)
 		case "cpusPerTask":
-			settings["cpus-per-task"], err = paramCount(v, key, invalid)
+			// Blank is left out, as an account or a QoS is.
+			if s, isText := v.(string); !isText || strings.TrimSpace(s) != "" {
+				settings["cpus-per-task"], err = paramCount(v, key, invalid)
+			}
 		case "walltime":
 			var seconds int64
 			if seconds, err = paramWalltime(v, invalid); err == nil {
@@ -155,6 +160,10 @@ func SettingsFromParams(member, partition string, params plan.Data) (jsontext.Va
 	return raw, nil
 }
 
+// decimalPattern is a number written as text, as a count may be: digits,
+// with a fraction or not, as 2 or 2.0.
+var decimalPattern = regexp.MustCompile(`^\+?[0-9]+(\.[0-9]*)?$`)
+
 // paramCount reads a count, a whole number of at least 1, or text of one,
 // with space around it or not, of at most math.MaxInt32.
 func paramCount(v any, key string, invalid func(key, reason string) error) (int, error) {
@@ -167,11 +176,13 @@ func paramCount(v any, key string, invalid func(key, reason string) error) (int,
 	case float64:
 		n = v
 	case string:
-		i, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
-		if err != nil {
+		// As the number it writes: 2, or 2.0.
+		text := strings.TrimSpace(v)
+		f, err := strconv.ParseFloat(text, 64)
+		if err != nil || !decimalPattern.MatchString(text) {
 			return 0, invalid(key, "value")
 		}
-		n = float64(i)
+		n = f
 	default:
 		return 0, invalid(key, "type")
 	}
@@ -206,21 +217,23 @@ func paramName(v any, key string, invalid func(key, reason string) error) (strin
 	return s, nil
 }
 
-// paramBool reads true or false, or text of one, in any case.
+// paramBool reads a boolean as format 1 reads one (plan.ParseBool): true
+// or false, text strconv.ParseBool reads, or a number, true unless 0.
 func paramBool(v any, key string, invalid func(key, reason string) error) (bool, error) {
-	switch v := v.(type) {
-	case bool:
-		return v, nil
-	case string:
-		switch s := strings.TrimSpace(v); {
-		case strings.EqualFold(s, "true"):
-			return true, nil
-		case strings.EqualFold(s, "false"):
-			return false, nil
-		}
+	b, ok := plan.ParseBool(v)
+	switch {
+	case ok:
+		return b, nil
+	case isText(v):
 		return false, invalid(key, "value")
 	}
 	return false, invalid(key, "type")
+}
+
+// isText reports whether v is text.
+func isText(v any) bool {
+	_, ok := v.(string)
+	return ok
 }
 
 // slurmTimePattern is a time as Slurm's --time takes it, but for INFINITE
