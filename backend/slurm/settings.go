@@ -28,7 +28,7 @@ const maxWalltime = 366 * 24 * 60 * 60
 // Settings decodes a member's settings: partition, account, qos,
 // reservation and gpu-type, names as Slurm's are; host, a host's name
 // (validHost); nodes and cpus-per-task, whole numbers of at least 1;
-// exclusive, true or false; walltime, a duration as a job's timeout: is written; relay, a
+// exclusive and oversubscribe, true or false, never both true; walltime, a duration as a job's timeout: is written; relay, a
 // mapping of network, a private network in CIDR notation, and ports, a port
 // or a range of them, as 60001-63000; and directives, a list of sbatch's
 // options, each as a command line gives them (directives). A key it
@@ -85,6 +85,10 @@ func (*Scheduler) Settings(member string, raw jsontext.Value) (*batch.Settings, 
 			if jsonv2.Unmarshal(v, &s.Exclusive) != nil {
 				err = invalid(key, "type")
 			}
+		case "oversubscribe":
+			if jsonv2.Unmarshal(v, &s.Oversubscribe) != nil {
+				err = invalid(key, "type")
+			}
 		case "cpus-per-task":
 			if jsonv2.Unmarshal(v, &s.CPUsPerTask) != nil {
 				err = invalid(key, "type")
@@ -103,6 +107,11 @@ func (*Scheduler) Settings(member string, raw jsontext.Value) (*batch.Settings, 
 		if err != nil {
 			return nil, err
 		}
+	}
+	// sbatch won't take --oversubscribe beside --exclusive, in either
+	// order (TestLiveExclusive).
+	if s.Exclusive && s.Oversubscribe {
+		return nil, invalid("oversubscribe", "exclusive")
 	}
 	if err := setsCPUsPerTask(member, s); err != nil {
 		return nil, err

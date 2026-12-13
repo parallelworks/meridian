@@ -155,8 +155,10 @@ type Settings struct {
 	// Nodes is how many nodes a job asks for, or 0 for the scheduler's
 	// default.
 	Nodes int
-	// Exclusive asks for whole nodes.
-	Exclusive bool
+	// Exclusive asks for whole nodes, and Oversubscribe asks to share a
+	// node's CPUs with other jobs, where the partition lets it; never both,
+	// which Slurm's sbatch won't take together.
+	Exclusive, Oversubscribe bool
 	// CPUsPerTask fixes the CPUs of each of a job's tasks, or is 0: a job
 	// whose resources: declare cpu conflicts with it.
 	CPUsPerTask int

@@ -181,6 +181,9 @@ func submitArgs(job *batch.Job) []string {
 	if set.Exclusive {
 		args = append(args, "--exclusive")
 	}
+	if set.Oversubscribe {
+		args = append(args, "--oversubscribe")
+	}
 	if set.CPUsPerTask > 0 {
 		args = append(args, "--cpus-per-task="+strconv.Itoa(set.CPUsPerTask))
 	}

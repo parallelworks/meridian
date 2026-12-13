@@ -228,12 +228,15 @@ func TestSettings(t *testing.T) {
 		`{"host":"login1:22"}`:        {"host", "value"},
 		`{"host":"[fd00::5]"}`:        {"host", "value"},
 		`{"exclusive":"yes"}`:         {"exclusive", "type"},
-		`{"walltime":"1y"}`:           {"walltime", "value"},
-		`{"walltime":0}`:              {"walltime", "value"},
-		`["partition"]`:               {"settings", "type"},
-		`{"relay":"10.0.0.0/8"}`:      {"relay", "type"},
-		`{"relay":{"net":"x"}}`:       {"relay.net", "unknown"},
-		`{"relay":{"network":8}}`:     {"relay.network", "type"},
+		`{"oversubscribe":1}`:         {"oversubscribe", "type"},
+		// sbatch won't take --oversubscribe beside --exclusive.
+		`{"exclusive":true,"oversubscribe":true}`: {"oversubscribe", "exclusive"},
+		`{"walltime":"1y"}`:                       {"walltime", "value"},
+		`{"walltime":0}`:                          {"walltime", "value"},
+		`["partition"]`:                           {"settings", "type"},
+		`{"relay":"10.0.0.0/8"}`:                  {"relay", "type"},
+		`{"relay":{"net":"x"}}`:                   {"relay.net", "unknown"},
+		`{"relay":{"network":8}}`:                 {"relay.network", "type"},
 		// Never a network with a public, loopback or link-local address.
 		`{"relay":{"network":"0.0.0.0/0"}}`:      {"relay.network", "value"},
 		`{"relay":{"network":"192.168.0.0/15"}}`: {"relay.network", "value"},
@@ -253,6 +256,9 @@ func TestSettings(t *testing.T) {
 		if got.Params["key"] != want[0] || got.Params["reason"] != want[1] || got.Params["member"] != "m" {
 			t.Errorf("%s: params %v, want %v", raw, got.Params, want)
 		}
+	}
+	if got, err := s.Settings("m", jsontext.Value(`{"exclusive":false,"oversubscribe":true}`)); err != nil || got.Exclusive || !got.Oversubscribe {
+		t.Errorf("oversubscribe: %+v, %v", got, err)
 	}
 	if got, err := s.Settings("m", nil); err != nil || !reflect.DeepEqual(*got, batch.Settings{}) {
 		t.Errorf("no settings: %+v, %v", got, err)
@@ -325,6 +331,15 @@ func TestSubmit(t *testing.T) {
 	if got := c.Calls(t, "sbatch")[1]; len(got) != 6 || got[2] != "--export=ALL" {
 		t.Errorf("sbatch's arguments for a job that asks for nothing: %q", got)
 	}
+	// One that shares its node's CPUs, after the other settings.
+	job.Settings = &batch.Settings{Partition: "debug", Nodes: 1, Oversubscribe: true}
+	if _, err := s.Submit(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Calls(t, "sbatch")[2]; !slices.Equal(got[6:], []string{"--partition=debug", "--nodes=1", "--oversubscribe"}) {
+		t.Errorf("sbatch's arguments for a job that oversubscribes: %q", got)
+	}
+	job.Settings = &batch.Settings{}
 	// One that the environment would send to another cluster isn't sent.
 	job.Environ = append(c.Env(nil), "SLURM_CLUSTERS=other")
 	_, err = s.Submit(t.Context(), job)

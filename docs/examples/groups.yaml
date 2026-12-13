@@ -35,6 +35,9 @@
 #                as sbatch's --account, --qos and --reservation.
 #   nodes        how many nodes a job asks for.
 #   exclusive    true asks for whole nodes.
+#   oversubscribe
+#                true shares a node's CPUs with other jobs, where the
+#                partition lets it; never beside exclusive.
 #   cpus-per-task
 #                the CPUs of each of a job's tasks, as sbatch's
 #                --cpus-per-task: a job whose resources: ask for cpu doesn't

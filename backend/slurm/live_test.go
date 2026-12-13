@@ -13,6 +13,7 @@ import (
 	"github.com/parallelworks/meridian/backend"
 	"github.com/parallelworks/meridian/backend/batch"
 	"github.com/parallelworks/meridian/internal/slurmtest"
+	"github.com/parallelworks/meridian/plan"
 )
 
 // The TestLive tests run Slurm's own commands, of make test-slurm's
@@ -296,8 +297,10 @@ func TestLiveScriptDirectives(t *testing.T) {
 // command line, as Meridian gives it, or the script's own lines, as a
 // platform's script gives an environment's directives after its
 // parameters' options; and takes each alone. SettingsFromParams so
-// refuses an environment's --oversubscribe rather than folding it into
-// exclusive.
+// refuses an environment's --oversubscribe beside its exclusive, and
+// where it isn't exclusive, gives the member's oversubscribe, which sbatch
+// takes, and gives the job as the platform's script would:
+// OverSubscribe=YES.
 func TestLiveExclusive(t *testing.T) {
 	slurmtest.Required(t)
 	slurmtest.CancelJobs(t)
@@ -325,6 +328,30 @@ func TestLiveExclusive(t *testing.T) {
 	if left := slurmtest.Jobs(t); left != "" {
 		t.Errorf("Estimate submitted %s", left)
 	}
+
+	// The job Meridian submits of an environment that isn't exclusive, whose
+	// directives give -s.
+	raw, err := SettingsFromParams("env", "debug", plan.DataOf(map[string]any{"exclusive": false, "walltime": "2", "schedulerDirectives": "#SBATCH -s"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := s.Settings("env", raw)
+	if err != nil || !settings.Oversubscribe || settings.Exclusive {
+		t.Fatalf("the environment's settings are %+v, %v", settings, err)
+	}
+	dir := t.TempDir()
+	id, err := s.Submit(t.Context(), &batch.Job{
+		Name: liveName("oversubscribe"), Dir: dir, Script: []byte("#!/bin/sh\n" + waitRelease), Environ: os.Environ(),
+		WalltimeSeconds: settings.WalltimeSeconds, Settings: settings, Cluster: slurmtest.Cluster,
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Cancel(context.WithoutCancel(t.Context()), id) })
+	if job := slurmtest.Scontrol(t, "show", "job", id); !slices.Contains(strings.Fields(job), "OverSubscribe=YES") {
+		t.Errorf("the job is %s", job)
+	}
+	release(t, dir)
 }
 
 // TestLiveEstimate checks what Estimate reads of sbatch --test-only on

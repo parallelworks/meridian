@@ -58,6 +58,10 @@ const (
 	// that sets what one of the member's settings does, to a value the
 	// setting can't hold (SettingsFromParams).
 	refusedValue = "value"
+	// refusedOversubscribe is a scheduler environment's --oversubscribe
+	// beside an --exclusive, of its exclusive or of another of its
+	// directives, which sbatch won't take together (SettingsFromParams).
+	refusedOversubscribe = "oversubscribe"
 )
 
 var (

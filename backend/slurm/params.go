@@ -47,6 +47,7 @@ const maxSchedulerDirectives = 4096
 //     timeout: and the margin, as of any member.
 //   - account and qos, names, "" for none: account and qos.
 //   - exclusive, true by default: exclusive.
+//   - (no parameter): oversubscribe, which only a directive gives.
 //   - schedulerDirectives, text of at most 4096 bytes, each line of which
 //     that isn't empty starts with #: each #SBATCH line's options, up to a
 //     #, which starts a comment, as sbatch reads them, are a directive,
@@ -56,8 +57,10 @@ const maxSchedulerDirectives = 4096
 // own script gives them after the options of its parameters, which sbatch
 // reads first (foldDirectives): an option that sets what a parameter, or
 // one of the member's settings, sets, --ntasks, --cpus-per-task, --time,
-// --nodes, --account, --qos, --reservation, --partition, and --exclusive,
-// sets it in their place, the last of several winning, as of sbatch's
+// --nodes, --account, --qos, --reservation, --partition, --exclusive, and
+// --oversubscribe, sets it in their place, the last of several winning,
+// but that sbatch won't take --oversubscribe beside any --exclusive, which
+// the platform's script gives where exclusive is true, as of sbatch's
 // options, each read as getopt_long reads it, a start of its name, a short
 // form, and its value after = or as the next argument among it. Every
 // other option is a directive, as a groups.yaml member's, refused where
@@ -71,7 +74,9 @@ const maxSchedulerDirectives = 4096
 // with #, or holds what a directive can't, as a quote, or more directives
 // than a member gives; and a directive sbatch would read otherwise than as
 // an option a member gives it, or that gives a setting a value it can't
-// hold, as --nodes=2-4 or --time=UNLIMITED, scheduler_directive_refused:
+// hold, as --nodes=2-4 or --time=UNLIMITED, or that sbatch won't take
+// beside another, as --oversubscribe beside exclusive,
+// scheduler_directive_refused:
 // the environment can't be used, rather than a parameter, or a directive,
 // of it left out. The settings it returns decode through the backend's
 // (Scheduler.Settings), as groups.yaml's do.
@@ -351,25 +356,29 @@ func schedulerDirectives(member string, v any, invalid func(key, reason string) 
 // options of its parameters: --ntasks; --cpus-per-task, as cpus-per-task,
 // beside which Meridian's own rules hold, as of --cpus-per-gpu; --time,
 // as Slurm's --time forms are read (paramWalltime), as walltime; --nodes;
-// --account, --qos, --reservation and --partition; and --exclusive, of no
-// value or of exclusive, in any case, as exclusive. A value of one that
-// the setting can't hold, as a range of nodes, a time of no limit, or
+// --account, --qos, --reservation and --partition; --exclusive, of no
+// value or of exclusive, as exclusive, or of oversubscribe, as
+// oversubscribe; and --oversubscribe, as oversubscribe. A value of one
+// that the setting can't hold, as a range of nodes, a time of no limit, or
 // --exclusive=user, is scheduler_directive_refused, of reason value,
-// rather than left out. --oversubscribe stays refused, as a groups.yaml
-// directive: sbatch won't take it beside --exclusive, of whichever value
-// (TestLiveExclusive), which the platform's script gives where exclusive
-// is true, and it asks for more than the member's exclusive, false, does.
-// Every other option is a directive's, as a groups.yaml member's, refused
-// where one would be (sbatchArg.refusal): a line whose options are all
-// kept is its own text, and one of which some were taken, those that are
-// left, in their long forms. Of more directives than a member gives, it
-// is member_setting_invalid.
+// rather than left out. sbatch won't take --oversubscribe beside an
+// --exclusive of any value, whichever comes last (TestLiveExclusive), of
+// which the platform's script gives one where exclusive is true: such an
+// environment's --oversubscribe is scheduler_directive_refused, of reason
+// oversubscribe, as the platform's own job is refused, rather than a job
+// submitted that sbatch would refuse. Every other option is a directive's,
+// as a groups.yaml member's, refused where one would be
+// (sbatchArg.refusal): a line whose options are all kept is its own text,
+// and one of which some were taken, those that are left, in their long
+// forms. Of more directives than a member gives, it is
+// member_setting_invalid.
 func foldDirectives(member string, lines []directiveLine, settings map[string]any, ntasks *int, invalid func(key, reason string) error) ([]string, error) {
+	f := &folding{settings: settings, ntasks: ntasks, exclusiveGiven: settings["exclusive"] == true}
 	var out []string
 	for _, line := range lines {
 		var kept []string
 		for _, a := range line.args {
-			folded, ok := fold(a, settings, ntasks)
+			folded, ok := f.fold(a, line.text)
 			if !ok {
 				return nil, refuseDirective(member, line.text, "--"+a.name, refusedValue)
 			}
@@ -392,6 +401,9 @@ func foldDirectives(member string, lines []directiveLine, settings map[string]an
 			out = append(out, d)
 		}
 	}
+	if f.oversubscribedBy != "" && f.exclusiveGiven {
+		return nil, refuseDirective(member, f.oversubscribedBy, "--oversubscribe", refusedOversubscribe)
+	}
 	// One of the member's directives is ntasks's.
 	if len(out) > maxDirectives-1 {
 		return nil, invalid("schedulerDirectives", "value")
@@ -399,12 +411,26 @@ func foldDirectives(member string, lines []directiveLine, settings map[string]an
 	return out, nil
 }
 
-// fold sets what a, an option of an environment's directive, sets of the
-// member's settings, or of its tasks, ntasks, where it sets one, and
-// reports whether it does, and whether its value is one the setting can
-// hold.
-func fold(a sbatchArg, settings map[string]any, ntasks *int) (folded, ok bool) {
-	// Every option folded but exclusive takes a value.
+// folding is what an environment's directives have set, as sbatch keeps
+// it: the member's settings; its tasks; whether an --exclusive was given,
+// as the platform's script gives one where exclusive is true; and the
+// directive that gave --oversubscribe, if any, which sbatch won't take
+// beside it.
+type folding struct {
+	settings         map[string]any
+	ntasks           *int
+	exclusiveGiven   bool
+	oversubscribedBy string
+}
+
+// fold sets what a, an option of the environment's directive d, sets of
+// the member's settings, or of its tasks, where it sets one, and reports
+// whether it does, and whether its value is one the setting can hold.
+// exclusive and oversubscribe are, as sbatch's sharing, one setting of
+// three values: whole nodes (--exclusive), shared CPUs (--oversubscribe,
+// or --exclusive=oversubscribe), or the partition's default (neither).
+func (f *folding) fold(a sbatchArg, d string) (folded, ok bool) {
+	// Every option folded but exclusive and oversubscribe takes a value.
 	value := ""
 	if a.value != nil {
 		value = *a.value
@@ -413,21 +439,29 @@ func fold(a sbatchArg, settings map[string]any, ntasks *int) (folded, ok bool) {
 	none := func(string, string) error { return errValue }
 	switch a.name {
 	case "ntasks":
-		*ntasks, err = paramCount(value, a.name, none)
+		*f.ntasks, err = paramCount(value, a.name, none)
 	case "cpus-per-task", "nodes":
-		settings[a.name], err = paramCount(value, a.name, none)
+		f.settings[a.name], err = paramCount(value, a.name, none)
 	case "time":
-		settings["walltime"], err = paramWalltime(value, none)
+		f.settings["walltime"], err = paramWalltime(value, none)
 	case "account", "qos", "reservation", "partition":
 		if value == "" || !namePattern.MatchString(value) {
 			err = errValue
 		}
-		settings[a.name] = value
+		f.settings[a.name] = value
 	case "exclusive":
-		if a.value != nil && !strings.EqualFold(value, "exclusive") {
+		f.exclusiveGiven = true
+		switch {
+		case a.value == nil, strings.EqualFold(value, "exclusive"):
+			f.settings["exclusive"], f.settings["oversubscribe"] = true, false
+		case strings.EqualFold(value, "oversubscribe"):
+			f.settings["exclusive"], f.settings["oversubscribe"] = false, true
+		default:
 			err = errValue
 		}
-		settings["exclusive"] = true
+	case "oversubscribe":
+		f.settings["exclusive"], f.settings["oversubscribe"] = false, true
+		f.oversubscribedBy = d
 	default:
 		return false, true
 	}

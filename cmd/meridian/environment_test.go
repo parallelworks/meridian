@@ -47,7 +47,8 @@ func (e testEnvironments) Environment(ctx context.Context, env plan.Environment)
 // runs-on: names a platform's scheduler environment, with its params:, on
 // the member the platform's Groups resolver makes of it with
 // slurm.SettingsFromParams, of a fake Slurm cluster: sbatch gets the
-// options the params say, the walltime among them, which a job asks for
+// options the params say, the walltime among them, and an environment's
+// --oversubscribe where it isn't exclusive, which a job asks for
 // whatever its timeout:; a job without a timeout: runs, its default the
 // walltime less the member's margin, though the partition's default time
 // is longer; a job whose timeout: and the margin exceed the walltime runs
@@ -77,6 +78,7 @@ func TestEnvironmentRun(t *testing.T) {
         schedulerDirectives: |
           #SBATCH --comment=environment # a comment
           # another comment
+          #SBATCH -s
     timeout: 10m
     steps:
       - run: echo timed in $SLURM_JOB_ID
@@ -104,7 +106,7 @@ func TestEnvironmentRun(t *testing.T) {
 		nodes int
 		want  []string
 	}{
-		{"timed", 2, []string{"--ntasks=2", "--comment=environment", "--partition=debug", "--account=proj", "--qos=normal", "--nodes=2", "--cpus-per-task=1", "--time=30"}},
+		{"timed", 2, []string{"--ntasks=2", "--comment=environment", "--partition=debug", "--account=proj", "--qos=normal", "--nodes=2", "--oversubscribe", "--cpus-per-task=1", "--time=30"}},
 		{"untimed", 1, []string{"--ntasks=1", "--partition=debug", "--nodes=1", "--exclusive", "--time=30"}},
 	} {
 		i := slices.IndexFunc(jobs, func(j *schedtest.Job) bool {
@@ -117,7 +119,7 @@ func TestEnvironmentRun(t *testing.T) {
 		j := jobs[i]
 		var got []string
 		for _, a := range j.Argv {
-			if slices.ContainsFunc([]string{"--ntasks=", "--comment=", "--partition=", "--account=", "--qos=", "--nodes=", "--exclusive", "--cpus-per-task=", "--time="}, func(p string) bool { return strings.HasPrefix(a, p) }) {
+			if slices.ContainsFunc([]string{"--ntasks=", "--comment=", "--partition=", "--account=", "--qos=", "--nodes=", "--exclusive", "--oversubscribe", "--cpus-per-task=", "--time="}, func(p string) bool { return strings.HasPrefix(a, p) }) {
 				got = append(got, a)
 			}
 		}

@@ -5549,7 +5549,10 @@ alias's, in the user's `ssh_config`.
 
 **Its settings** name each as Slurm's own option does: `partition`, or
 the cluster's default; `account`, `qos` and `reservation`; `nodes`, how
-many a job asks for; `exclusive`, for whole nodes; `cpus-per-task`, the
+many a job asks for; `exclusive`, for whole nodes; `oversubscribe`, to
+share a node's CPUs with other jobs where the partition lets it, never
+beside `exclusive`, which `sbatch` won't take `--oversubscribe` beside
+(`member_setting_invalid`); `cpus-per-task`, the
 CPUs of each of a job's tasks (`--cpus-per-task`), which a job that
 declares its `cpu` would set too, and so doesn't run on the member
 (`member_setting_invalid`, of reason `cpu`), as a job doesn't beside a
@@ -5634,21 +5637,27 @@ Meridian's own rules hold, a job that declares its `cpu` refused and
 `--cpus-per-gpu` too; `--time`, of Slurm's forms, is `walltime`, to which
 `walltime_exceeds_member` and the default timeout hold; `--nodes` is
 `nodes`; `--account`, `--qos`, `--reservation` and `--partition` are
-theirs, the environment's partition among them; and `--exclusive`, of no
-value or of `exclusive`, is `exclusive`. A value of one that the setting
-can't hold, as a range of nodes, a time of no limit, `--exclusive=user`,
-or a list of partitions, is `scheduler_directive_refused`, of reason
-`value`, rather than left out. `--oversubscribe` stays refused, as in
-`groups.yaml`: `sbatch` won't take it beside `--exclusive`, whichever
-comes last, which the platform's script gives where `exclusive` is true,
-its default; and where it is false, `--oversubscribe` asks for more than
-a member's `exclusive`, false, which asks for neither, can say. Every
+theirs, the environment's partition among them; `--exclusive`, of no
+value or of `exclusive`, is `exclusive`; and `--oversubscribe`, and
+`--exclusive=oversubscribe`, are `oversubscribe`, which gives the job
+`OverSubscribe=YES`, as the platform's script does. A value of one that
+the setting can't hold, as a range of nodes, a time of no limit,
+`--exclusive=user`, or a list of partitions, is
+`scheduler_directive_refused`, of reason `value`, rather than left out.
+`sbatch` won't take `--oversubscribe` beside an `--exclusive` of any
+value, whichever comes last, and the platform's script gives one where
+the environment's `exclusive` is true, its default: such an environment's
+`--oversubscribe`, beside its `exclusive` or a directive's `--exclusive`,
+is `scheduler_directive_refused`, of reason `oversubscribe`, as the
+platform's own job is refused, rather than a job submitted that `sbatch`
+would refuse. Every
 other option is a directive, as a `groups.yaml` member's, refused where
 one would be, as `--output`, `--chdir`, `--job-name`, `--array`,
 `--dependency`, `--export`, `--wrap`, `--hold`, `--time-min`,
 `--core-spec` and `--thread-spec`; a line some of whose options were
 taken gives the rest in their long forms. `groups.yaml`'s `directives`
-fold nothing: a member there names its settings itself. A parameter it
+fold nothing: a member there names its settings itself, `exclusive` and
+`oversubscribe` among them, and `--oversubscribe` stays refused there. A parameter it
 doesn't take, so that a platform whose environments gain one learns of
 it, a value it can't use, a line that doesn't start with `#`, and an
 `#SBATCH` line after spaces, which `sbatch` reads as a comment and the
