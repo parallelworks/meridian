@@ -393,7 +393,11 @@ func TestDirectiveSettings(t *testing.T) {
 	// Beside cpus-per-task, a directive that sets the CPUs of a task, as
 	// any start or short form of its options gives them, is refused; one
 	// that sets the job's tasks passes, and so do they all without it.
-	for directive, option := range map[string]string{"-c 2": "--cpus-per-task", "--cpus-per-t=2": "--cpus-per-task", "-C a100 --cpus-per-gpu=4": "--cpus-per-gpu"} {
+	for directive, option := range map[string]string{
+		"-c 2": "--cpus-per-task", "--cpus-per-t=2": "--cpus-per-task", "-C a100 --cpus-per-gpu=4": "--cpus-per-gpu",
+		// sbatch 24.11 won't take a tres-per-task of cpu beside it.
+		"--tres-per-task=cpu=4": "--tres-per-task", "--tres-per-task=gres/gpu:1,CPU:2": "--tres-per-task",
+	} {
 		raw := `{"directives":["--comment=x","` + directive + `"]`
 		_, err := s.Settings("m", jsontext.Value(raw+`,"cpus-per-task":2}`))
 		if got := kindtest.Want(t, err, problems.SchedulerDirectiveRefused); got.Params["directive"] != directive || got.Params["option"] != option || got.Params["reason"] != "cpus-per-task" {
@@ -403,7 +407,7 @@ func TestDirectiveSettings(t *testing.T) {
 			t.Errorf("%s without cpus-per-task: %v", directive, err)
 		}
 	}
-	if got, err := s.Settings("m", jsontext.Value(`{"directives":["--ntasks=4"],"cpus-per-task":2}`)); err != nil || got.CPUsPerTask != 2 {
+	if got, err := s.Settings("m", jsontext.Value(`{"directives":["--ntasks=4","--tres-per-task=gres/gpu:1"],"cpus-per-task":2}`)); err != nil || got.CPUsPerTask != 2 {
 		t.Errorf("--ntasks beside cpus-per-task: %+v, %v", got, err)
 	}
 }

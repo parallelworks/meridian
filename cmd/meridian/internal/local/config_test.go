@@ -208,6 +208,23 @@ func TestGroupsFileRefuses(t *testing.T) {
 			}
 		})
 	}
+	// Of two directives refused for different reasons, the problem names
+	// the first, in their order, and is at its line, whichever is first.
+	for _, tc := range []struct {
+		directives, want string
+		line             int
+	}{
+		{"          - -c 4\n          - --output=/tmp/o\n", "-c 4", 8},
+		{"          - --output=/tmp/o\n          - -c 4\n", "--output=/tmp/o", 8},
+		{"          - --comment=x\n          - --tres-per-task=cpu=2\n          - --output=/tmp/o\n", "--tres-per-task=cpu=2", 9},
+	} {
+		text := "g:\n  members:\n    - name: a\n      backend: slurm\n      settings:\n        cpus-per-task: 2\n        directives:\n" + tc.directives
+		_, err := LoadConfig(configDir(t, map[string]string{GroupsFile: text}), lookup(nil))
+		p := kindtest.Want(t, err, problems.SchedulerDirectiveRefused)
+		if line, _ := p.Params[problems.ParamLine].(int); line != tc.line || p.Params["directive"] != tc.want {
+			t.Errorf("%q: the problem names %v, at line %d, want %s at %d", tc.directives, p.Params["directive"], line, tc.want, tc.line)
+		}
+	}
 }
 
 func TestSourcesFile(t *testing.T) {

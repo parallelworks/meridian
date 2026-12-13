@@ -100,7 +100,8 @@ func (*Scheduler) Settings(member string, raw jsontext.Value) (*batch.Settings, 
 		case "relay":
 			err = relay(v, &s.Relay, invalid)
 		case "directives":
-			s.Directives, err = directives(member, v, invalid)
+			// cpus-per-task, which sorts before it, is read by then.
+			s.Directives, err = directives(member, v, s.CPUsPerTask, invalid)
 		default:
 			err = invalid(key, "unknown")
 		}
@@ -113,38 +114,51 @@ func (*Scheduler) Settings(member string, raw jsontext.Value) (*batch.Settings, 
 	if s.Exclusive && s.Oversubscribe {
 		return nil, invalid("oversubscribe", "exclusive")
 	}
-	if err := setsCPUsPerTask(member, s); err != nil {
-		return nil, err
-	}
 	return s, nil
 }
 
 // setsCPUsPerTask returns scheduler_directive_refused, of reason
-// cpus-per-task, for the first of s's directives that sets the CPUs of a
-// task, where s's cpus-per-task does: cpus-per-task, which the setting's
-// own, given after it, would override, and cpus-per-gpu, which sbatch
-// won't take beside it.
-func setsCPUsPerTask(member string, s *batch.Settings) error {
-	if s.CPUsPerTask == 0 {
+// cpus-per-task, for the first option of the directive d of member that
+// sets the CPUs of a task, where the member's cpus-per-task does:
+// cpus-per-task, which the setting's own, given after it, would override;
+// cpus-per-gpu, which sbatch won't take beside it; and a tres-per-task of
+// cpu, which sbatch 24.11 won't take beside it ("You can not have
+// --tres-per-task=cpu= and --cpus-per-task"); or nil for none.
+func setsCPUsPerTask(member string, d batch.Directive, cpusPerTask int) error {
+	if cpusPerTask == 0 {
 		return nil
 	}
-	for _, d := range s.Directives {
-		for _, a := range d.Args {
-			name, _, _ := strings.Cut(a, "=")
-			if name == "--cpus-per-task" || name == "--cpus-per-gpu" {
-				return problems.SchedulerDirectiveRefused.Problem(problems.Params{"member": member, "directive": batch.Said(d.Text), "option": name, "reason": "cpus-per-task"})
-			}
+	for _, a := range d.Args {
+		name, value, _ := strings.Cut(a, "=")
+		if name == "--cpus-per-task" || name == "--cpus-per-gpu" || name == "--tres-per-task" && tresCPU(value) {
+			return problems.SchedulerDirectiveRefused.Problem(problems.Params{"member": member, "directive": batch.Said(d.Text), "option": name, "reason": "cpus-per-task"})
 		}
 	}
 	return nil
+}
+
+// tresCPU reports whether a tres-per-task's list names cpu, as cpu=4 or
+// cpu:4, in any case.
+func tresCPU(list string) bool {
+	for item := range strings.SplitSeq(list, ",") {
+		typ, _, _ := strings.Cut(item, "=")
+		typ, _, _ = strings.Cut(typ, ":")
+		if strings.EqualFold(strings.TrimSpace(typ), "cpu") {
+			return true
+		}
+	}
+	return false
 }
 
 // directives decodes a member's directives: a list of at most
 // maxDirectives texts, each sbatch's options as a command line gives
 // them, split on spaces (validDirective), which parseDirective reads; or
 // member_setting_invalid for a list that isn't one, or
-// scheduler_directive_refused for the first directive it refuses.
-func directives(member string, v jsontext.Value, invalid func(key, reason string) error) ([]batch.Directive, error) {
+// scheduler_directive_refused for the first directive it refuses, in
+// their order, one that sets the CPUs of a task beside the member's
+// cpusPerTask among them (setsCPUsPerTask), so that the problem's
+// directive is the first refused, whatever why.
+func directives(member string, v jsontext.Value, cpusPerTask int, invalid func(key, reason string) error) ([]batch.Directive, error) {
 	var texts []string
 	if err := jsonv2.Unmarshal(v, &texts); err != nil {
 		return nil, invalid("directives", "type")
@@ -155,6 +169,9 @@ func directives(member string, v jsontext.Value, invalid func(key, reason string
 	out := make([]batch.Directive, 0, len(texts))
 	for _, text := range texts {
 		d, err := parseDirective(member, text)
+		if err == nil {
+			err = setsCPUsPerTask(member, d, cpusPerTask)
+		}
 		if err != nil {
 			return nil, err
 		}

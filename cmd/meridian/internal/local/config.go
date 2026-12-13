@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -437,7 +438,8 @@ func (f configFile) backendSettings(m *backend.Member, n, settings *yaml.Node) e
 // else the directives' key, or n.
 func directiveNode(m *backend.Member, n *yaml.Node) *yaml.Node {
 	key := settingNode(n, []string{"directives"})
-	var others map[string]any
+	// The other settings as they are, numbers among them, exactly.
+	var others map[string]jsontext.Value
 	if jsonv2.Unmarshal(m.Settings, &others) != nil {
 		return key
 	}
@@ -448,7 +450,11 @@ func directiveNode(m *backend.Member, n *yaml.Node) *yaml.Node {
 		if list := deref(n.Content[i+1]); list.Kind == yaml.SequenceNode {
 			for _, item := range list.Content {
 				item = deref(item)
-				others["directives"] = []string{item.Value}
+				directive, err := jsonv2.Marshal([]string{item.Value})
+				if err != nil {
+					continue
+				}
+				others["directives"] = directive
 				one, err := jsonv2.Marshal(others)
 				if err != nil {
 					continue
