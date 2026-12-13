@@ -395,9 +395,9 @@ func TestSlurmDirectives(t *testing.T) {
 }
 
 // TestSlurmCPUsPerTask checks a member's cpus-per-task: a job whose
-// resources: declare cpu, which it would set too, is member_setting_invalid
-// of reason cpu at Probe, before sbatch is asked anything of it, and at
-// Place; one that declares only its memory runs, and sbatch gets the
+// resources: declare cpu, which it would set too, is
+// scheduler_setting_conflict at Probe, before sbatch is asked anything of
+// it, and at Place; one that declares only its memory runs, and sbatch gets the
 // setting with the other settings, after the directives.
 func TestSlurmCPUsPerTask(t *testing.T) {
 	t.Parallel()
@@ -419,11 +419,11 @@ func TestSlurmCPUsPerTask(t *testing.T) {
 	if err != nil || fit.Problem == nil {
 		t.Fatalf("a job that declares cpu on a member that sets cpus-per-task: %+v, %v", fit, err)
 	}
-	if got := kindtest.Want(t, fit.Problem, problems.MemberSettingInvalid); got.Params["key"] != "cpus-per-task" || got.Params["reason"] != "cpu" || got.Params["member"] != "m" {
+	if got := kindtest.Want(t, fit.Problem, problems.SchedulerSettingConflict); got.Params["key"] != "cpus-per-task" || got.Params["resource"] != "cpu" || got.Params["member"] != "m" {
 		t.Errorf("the problem's params are %v", got.Params)
 	}
 	_, err = d.Place(t.Context(), m, backend.PlaceRequest{Attempt: "a0", BootstrapToken: "t", Resources: cpu})
-	kindtest.Want(t, err, problems.MemberSettingInvalid)
+	kindtest.Want(t, err, problems.SchedulerSettingConflict)
 	if got := asked(); len(got) != 0 {
 		t.Errorf("sbatch was asked %q", got)
 	}

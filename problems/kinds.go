@@ -777,6 +777,7 @@ var (
 	SchedulerPlacementElsewhere = define(Error, "scheduler_placement_elsewhere", "Job on another cluster than the scheduler's commands reach", "host")
 	SchedulerDirectiveRefused   = define(Error, "scheduler_directive_refused", "Directive Meridian doesn't give the scheduler", "member", "directive", "option", "reason")
 	SchedulerDirectiveConflict  = define(Error, "scheduler_directive_conflict", "Directive that sets what the job's resources set", "member", "directive", "resource")
+	SchedulerSettingConflict    = define(Error, "scheduler_setting_conflict", "Setting that sets what the job's resources set", "member", "key", "resource")
 )
 
 // The meridian command's directories. mode is a file's or directory's

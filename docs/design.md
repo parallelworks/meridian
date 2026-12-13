@@ -5555,7 +5555,7 @@ beside `exclusive`, which `sbatch` won't take `--oversubscribe` beside
 (`member_setting_invalid`); `cpus-per-task`, the
 CPUs of each of a job's tasks (`--cpus-per-task`), which a job that
 declares its `cpu` would set too, and so doesn't run on the member
-(`member_setting_invalid`, of reason `cpu`), as a job doesn't beside a
+(`scheduler_setting_conflict`), as a job doesn't beside a
 directive that sets its CPUs; `gpu-type`, the type
 of GPU a job's `gpu` resource asks for; `walltime`, a time to ask for
 whatever a job's `timeout:`, written as a `timeout:` is; and `relay`, where

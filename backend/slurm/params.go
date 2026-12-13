@@ -39,7 +39,7 @@ const maxSchedulerDirectives = 4096
 //     resources: declare cpu, which Meridian gives as a task a node,
 //     doesn't run on the member (scheduler_directive_conflict).
 //   - cpusPerTask, the CPUs of each task: cpus-per-task, which such a job
-//     doesn't run beside either (member_setting_invalid, of reason cpu).
+//     doesn't run beside either (scheduler_setting_conflict).
 //   - walltime, as Slurm's --time takes it: minutes, minutes:seconds,
 //     hours:minutes:seconds, days-hours, days-hours:minutes or
 //     days-hours:minutes:seconds: walltime, in seconds, which a job asks
