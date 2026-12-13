@@ -3,6 +3,7 @@ package slurm
 import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"maps"
 	"math"
 	"regexp"
@@ -10,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/parallelworks/meridian/backend/batch"
 	"github.com/parallelworks/meridian/plan"
 	"github.com/parallelworks/meridian/problems"
 )
@@ -30,11 +30,11 @@ const maxSchedulerDirectives = 4096
 // them, each a number, text or a boolean as YAML or JSON gives it:
 //
 //   - numNodes, how many nodes, 1 by default: nodes.
-//   - ntasks, how many tasks, 1 by default: a directive, --ntasks, before
-//     the environment's own. It is given whatever it is, as the
-//     platform's own script gives it: with numNodes above it, sbatch gives
-//     the job only as many nodes as it has tasks (testdata's 06j). A job
-//     whose resources: declare cpu, which Meridian gives as a task a node,
+//   - ntasks, how many tasks, 1 by default: a directive, --ntasks, the
+//     member's first. It is given whatever it is, as the platform's own
+//     script gives it: with numNodes above it, sbatch gives the job only
+//     as many nodes as it has tasks (testdata's 06j). A job whose
+//     resources: declare cpu, which Meridian gives as a task a node,
 //     doesn't run on the member (scheduler_directive_conflict).
 //   - cpusPerTask, the CPUs of each task: cpus-per-task, which such a job
 //     doesn't run beside either (member_setting_invalid, of reason cpu).
@@ -49,12 +49,19 @@ const maxSchedulerDirectives = 4096
 //   - exclusive, true by default: exclusive.
 //   - schedulerDirectives, text of at most 4096 bytes, each line of which
 //     that isn't empty starts with #: each #SBATCH line's options, up to a
-//     #, which starts a comment, as sbatch reads them, are a directive, of
-//     those after ntasks's; the other lines are comments, and dropped. As
-//     a groups.yaml directive that sets what a setting does, one that sets
-//     what a parameter does is refused: --ntasks, and, beside cpusPerTask,
-//     --cpus-per-task and --cpus-per-gpu, besides those that set what
-//     another setting does, as --nodes and --time.
+//     #, which starts a comment, as sbatch reads them, are a directive,
+//     after ntasks's; the other lines are comments, and dropped.
+//
+// The environment's directives win over its parameters, as the platform's
+// own script gives them after the options of its parameters, which sbatch
+// reads first (foldDirectives): an option that sets what a parameter, or
+// one of the member's settings, sets, --ntasks, --cpus-per-task, --time,
+// --nodes, --account, --qos, --reservation, --partition, and --exclusive,
+// sets it in their place, the last of several winning, as of sbatch's
+// options, each read as getopt_long reads it, a start of its name, a short
+// form, and its value after = or as the next argument among it. Every
+// other option is a directive, as a groups.yaml member's, refused where
+// one would be, as --output, --chdir or --array.
 //
 // A number is a whole one, or text of one; a boolean is true or false, or
 // text of one; null is a parameter left out, as "" is an account or a QoS. A
@@ -63,10 +70,11 @@ const maxSchedulerDirectives = 4096
 // name in params, as is a line of schedulerDirectives that doesn't start
 // with #, or holds what a directive can't, as a quote, or more directives
 // than a member gives; and a directive sbatch would read otherwise than as
-// an option a member gives it, or that sets what a parameter does,
-// scheduler_directive_refused: the environment can't be used, rather than
-// a parameter of it left out. The settings it returns decode through the
-// backend's (Scheduler.Settings), as groups.yaml's do.
+// an option a member gives it, or that gives a setting a value it can't
+// hold, as --nodes=2-4 or --time=UNLIMITED, scheduler_directive_refused:
+// the environment can't be used, rather than a parameter, or a directive,
+// of it left out. The settings it returns decode through the backend's
+// (Scheduler.Settings), as groups.yaml's do.
 func SettingsFromParams(member, partition string, params plan.Data) (jsontext.Value, error) {
 	invalid := func(key, reason string) error {
 		return problems.MemberSettingInvalid.Problem(problems.Params{"member": member, "key": key, "reason": reason})
@@ -87,7 +95,7 @@ func SettingsFromParams(member, partition string, params plan.Data) (jsontext.Va
 		settings["partition"] = partition
 	}
 	ntasks := 1
-	var directives []string
+	var lines []directiveLine
 	for _, key := range slices.Sorted(maps.Keys(m)) {
 		v := m[key]
 		if v == nil {
@@ -114,13 +122,19 @@ func SettingsFromParams(member, partition string, params plan.Data) (jsontext.Va
 		case "exclusive":
 			settings["exclusive"], err = paramBool(v, key, invalid)
 		case "schedulerDirectives":
-			directives, err = schedulerDirectives(member, v, invalid)
+			lines, err = schedulerDirectives(member, v, invalid)
 		default:
 			err = invalid(key, "unknown")
 		}
 		if err != nil {
 			return nil, err
 		}
+	}
+	// The environment's directives win over its parameters, as the
+	// platform's script gives them after the options of its parameters.
+	directives, err := foldDirectives(member, lines, settings, &ntasks, invalid)
+	if err != nil {
+		return nil, err
 	}
 	settings["directives"] = append([]string{"--ntasks=" + strconv.Itoa(ntasks)}, directives...)
 	raw, err := jsonv2.Marshal(settings, jsonv2.Deterministic(true))
@@ -262,22 +276,28 @@ func paramWalltime(v any, invalid func(key, reason string) error) (int64, error)
 	return seconds, nil
 }
 
+// A directiveLine is a #SBATCH line of an environment's
+// schedulerDirectives: its options, as text, and as sbatch reads them.
+type directiveLine struct {
+	text string
+	args []sbatchArg
+}
+
 // schedulerDirectives reads an environment's schedulerDirectives, v: text
 // of at most maxSchedulerDirectives bytes, each line of which that isn't
 // empty, or spaces, starts with #, after spaces or not. Each line that
 // starts with #SBATCH holds options, up to a #, even within one, where
 // sbatch stops reading the line (TestLiveScriptDirectives), each split on
-// spaces and tabs as sbatch splits them: they are one directive, of at
-// most maxDirectiveLen bytes, which sbatch reads as parseDirective does,
-// but for --ntasks, which the environment's ntasks sets, refused as
-// Meridian's. Every other line is a comment, but one that starts with
-// #SBATCH after spaces, which sbatch reads as a comment, and the
-// platform's script may give without them. Of that, of what a directive
-// can't hold, a quote or a backslash, which sbatch reads as a shell does,
-// and of more directives than a member gives, it is
+// spaces and tabs as sbatch splits them, read as getopt_long reads them
+// (readDirective): they are a line of at most maxDirectiveLen bytes. Every
+// other line is a comment, but one that starts with #SBATCH after spaces,
+// which sbatch reads as a comment, and the platform's script may give
+// without them. Of that, of what a directive can't hold, a quote or a
+// backslash, which sbatch reads as a shell does, it is
 // member_setting_invalid, rather than read otherwise than sbatch would;
-// and of a directive it refuses, scheduler_directive_refused.
-func schedulerDirectives(member string, v any, invalid func(key, reason string) error) ([]string, error) {
+// and of an argument getopt_long would refuse, or take for the script,
+// scheduler_directive_refused.
+func schedulerDirectives(member string, v any, invalid func(key, reason string) error) ([]directiveLine, error) {
 	const key = "schedulerDirectives"
 	text, ok := v.(string)
 	if !ok {
@@ -286,7 +306,7 @@ func schedulerDirectives(member string, v any, invalid func(key, reason string) 
 	if len(text) > maxSchedulerDirectives {
 		return nil, invalid(key, "value")
 	}
-	var out []string
+	var out []directiveLine
 	for line := range strings.Lines(text) {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
@@ -314,18 +334,105 @@ func schedulerDirectives(member string, v any, invalid func(key, reason string) 
 		if !validDirective(d) {
 			return nil, invalid(key, "value")
 		}
-		dir, err := parseDirective(member, d)
+		args, err := readDirective(member, d)
 		if err != nil {
 			return nil, err
 		}
-		if slices.ContainsFunc(dir.Args, func(a string) bool { return strings.HasPrefix(a, "--ntasks=") }) {
-			return nil, problems.SchedulerDirectiveRefused.Problem(problems.Params{"member": member, "directive": batch.Said(d), "option": "--ntasks", "reason": refusedMeridian})
-		}
-		out = append(out, d)
-	}
-	// One of the member's directives is ntasks's.
-	if len(out) > maxDirectives-1 {
-		return nil, invalid(key, "value")
+		out = append(out, directiveLine{d, args})
 	}
 	return out, nil
 }
+
+// foldDirectives returns the member's directives of an environment's
+// #SBATCH lines, but for the options that set what its parameters, or the
+// member's settings, set, whose values it sets in settings, and in ntasks,
+// in place of theirs, the last of several winning, as sbatch takes the
+// environment's directives, which the platform's script gives after the
+// options of its parameters: --ntasks; --cpus-per-task, as cpus-per-task,
+// beside which Meridian's own rules hold, as of --cpus-per-gpu; --time,
+// as Slurm's --time forms are read (paramWalltime), as walltime; --nodes;
+// --account, --qos, --reservation and --partition; and --exclusive, of no
+// value or of exclusive, in any case, as exclusive. A value of one that
+// the setting can't hold, as a range of nodes, a time of no limit, or
+// --exclusive=user, is scheduler_directive_refused, of reason value,
+// rather than left out. --oversubscribe stays refused, as a groups.yaml
+// directive: sbatch won't take it beside --exclusive, of whichever value
+// (TestLiveExclusive), which the platform's script gives where exclusive
+// is true, and it asks for more than the member's exclusive, false, does.
+// Every other option is a directive's, as a groups.yaml member's, refused
+// where one would be (sbatchArg.refusal): a line whose options are all
+// kept is its own text, and one of which some were taken, those that are
+// left, in their long forms. Of more directives than a member gives, it
+// is member_setting_invalid.
+func foldDirectives(member string, lines []directiveLine, settings map[string]any, ntasks *int, invalid func(key, reason string) error) ([]string, error) {
+	var out []string
+	for _, line := range lines {
+		var kept []string
+		for _, a := range line.args {
+			folded, ok := fold(a, settings, ntasks)
+			if !ok {
+				return nil, refuseDirective(member, line.text, "--"+a.name, refusedValue)
+			}
+			if folded {
+				continue
+			}
+			if reason := a.refusal(); reason != "" {
+				return nil, refuseDirective(member, line.text, "--"+a.name, reason)
+			}
+			kept = append(kept, a.String())
+		}
+		switch {
+		case len(kept) == len(line.args):
+			out = append(out, line.text)
+		case len(kept) > 0:
+			d := strings.Join(kept, " ")
+			if !validDirective(d) {
+				return nil, invalid("schedulerDirectives", "value")
+			}
+			out = append(out, d)
+		}
+	}
+	// One of the member's directives is ntasks's.
+	if len(out) > maxDirectives-1 {
+		return nil, invalid("schedulerDirectives", "value")
+	}
+	return out, nil
+}
+
+// fold sets what a, an option of an environment's directive, sets of the
+// member's settings, or of its tasks, ntasks, where it sets one, and
+// reports whether it does, and whether its value is one the setting can
+// hold.
+func fold(a sbatchArg, settings map[string]any, ntasks *int) (folded, ok bool) {
+	// Every option folded but exclusive takes a value.
+	value := ""
+	if a.value != nil {
+		value = *a.value
+	}
+	var err error
+	none := func(string, string) error { return errValue }
+	switch a.name {
+	case "ntasks":
+		*ntasks, err = paramCount(value, a.name, none)
+	case "cpus-per-task", "nodes":
+		settings[a.name], err = paramCount(value, a.name, none)
+	case "time":
+		settings["walltime"], err = paramWalltime(value, none)
+	case "account", "qos", "reservation", "partition":
+		if value == "" || !namePattern.MatchString(value) {
+			err = errValue
+		}
+		settings[a.name] = value
+	case "exclusive":
+		if a.value != nil && !strings.EqualFold(value, "exclusive") {
+			err = errValue
+		}
+		settings["exclusive"] = true
+	default:
+		return false, true
+	}
+	return true, err == nil
+}
+
+// errValue is a folded option's value that its setting can't hold.
+var errValue = errors.New("slurm: a value the setting can't hold")

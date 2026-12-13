@@ -5608,9 +5608,9 @@ member whose settings `slurm.SettingsFromParams` makes, as the platform
 resolves the environment, of its partition and the run's parameters,
 merged over the environment's defaults, so that the two read them alike:
 `numNodes`, 1 by default, is `nodes`; `ntasks`, 1 by default, is a
-directive, `--ntasks`, before the environment's own, given whatever it
-is, as the platform's own script gives it, so that, as there, `sbatch`
-gives a job of fewer tasks than nodes only as many nodes as it has tasks;
+directive, `--ntasks`, the member's first, given whatever it is, as the
+platform's own script gives it, so that, as there, `sbatch` gives a job
+of fewer tasks than nodes only as many nodes as it has tasks;
 `cpusPerTask` is `cpus-per-task`; `walltime`, as Slurm's `--time` takes
 it, a number being minutes, is `walltime`; `account` and `qos` are
 theirs; `exclusive`, true by default, is `exclusive`; and
@@ -5620,17 +5620,44 @@ with `#`, gives a directive of each `#SBATCH` line's options, up to a
 other lines being comments. A job whose `resources:` declare `cpu`
 doesn't run on such a member, whose environment sets its tasks
 (`scheduler_directive_conflict`). A number is one, or text of one; a
-boolean is one, or text of one; and a null leaves a parameter out. A
-parameter it doesn't take, so that a platform whose environments gain
-one learns of it, a value it can't use, a line that doesn't start with
-`#`, and an `#SBATCH` line after spaces, which `sbatch` reads as a
-comment and the platform's script may give without them, are
-`member_setting_invalid`, of the parameter; a directive the backend
-refuses, and one that sets what a parameter does, `--ntasks` and, beside
-`cpusPerTask`, `--cpus-per-task`, are `scheduler_directive_refused`:
-the environment can't be used, rather than a parameter of it dropped or
-read otherwise than the platform reads it. A PBS environment's settings
-have no such function, as `pbs` has no backend yet.
+boolean is one, or text of one; and a null leaves a parameter out.
+
+**The environment's directives win over its parameters**, as the
+platform's own script gives them after the options of its parameters, and
+`sbatch` takes the last of an option it is given more than once. Each
+option of an `#SBATCH` line is read as a member's directive is, a start
+of its name, a short form, and a value after `=` or as the next argument
+among it, and one that sets what a parameter or a setting does sets it
+in their place, the last of several winning: `--ntasks` is the
+`--ntasks` directive; `--cpus-per-task` is `cpus-per-task`, beside which
+Meridian's own rules hold, a job that declares its `cpu` refused and
+`--cpus-per-gpu` too; `--time`, of Slurm's forms, is `walltime`, to which
+`walltime_exceeds_member` and the default timeout hold; `--nodes` is
+`nodes`; `--account`, `--qos`, `--reservation` and `--partition` are
+theirs, the environment's partition among them; and `--exclusive`, of no
+value or of `exclusive`, is `exclusive`. A value of one that the setting
+can't hold, as a range of nodes, a time of no limit, `--exclusive=user`,
+or a list of partitions, is `scheduler_directive_refused`, of reason
+`value`, rather than left out. `--oversubscribe` stays refused, as in
+`groups.yaml`: `sbatch` won't take it beside `--exclusive`, whichever
+comes last, which the platform's script gives where `exclusive` is true,
+its default; and where it is false, `--oversubscribe` asks for more than
+a member's `exclusive`, false, which asks for neither, can say. Every
+other option is a directive, as a `groups.yaml` member's, refused where
+one would be, as `--output`, `--chdir`, `--job-name`, `--array`,
+`--dependency`, `--export`, `--wrap`, `--hold`, `--time-min`,
+`--core-spec` and `--thread-spec`; a line some of whose options were
+taken gives the rest in their long forms. `groups.yaml`'s `directives`
+fold nothing: a member there names its settings itself. A parameter it
+doesn't take, so that a platform whose environments gain one learns of
+it, a value it can't use, a line that doesn't start with `#`, and an
+`#SBATCH` line after spaces, which `sbatch` reads as a comment and the
+platform's script may give without them, are `member_setting_invalid`,
+of the parameter; a directive the backend refuses is
+`scheduler_directive_refused`: the environment can't be used, rather
+than a parameter of it dropped or read otherwise than the platform reads
+it. A PBS environment's settings have no such function, as `pbs` has no
+backend yet.
 
 **Slurm's commands** are found on the `PATH`, and checked as the worker's
 binary is (`scheduler_command_missing`, `scheduler_command_unsafe`). Each
@@ -5977,7 +6004,8 @@ A job's time limit is its `timeout:`. There is no separate walltime:
   exceed it goes to another member. A member that allows more than its
   partition does is refused (`member_setting_invalid`).
 - **A format 1 job that sets its time limit through `runs-on:`**, a
-  scheduler environment's `walltime`, keeps it: it is the fixed `walltime`
+  scheduler environment's `walltime`, or its directives' `--time`, which
+  wins over it, keeps it: it is the fixed `walltime`
   of the member the platform makes of the environment, which the job asks
   for whatever its `timeout:`. A job whose `timeout:` and the member's
   margin exceed it is `walltime_exceeds_member` as it is placed, as of any

@@ -51,8 +51,10 @@ func (e testEnvironments) Environment(ctx context.Context, env plan.Environment)
 // whatever its timeout:; a job without a timeout: runs, its default the
 // walltime less the member's margin, though the partition's default time
 // is longer; a job whose timeout: and the margin exceed the walltime runs
-// nowhere (walltime_exceeds_member); and an environment whose directive
-// the backend refuses can't be used, as one the platform doesn't have.
+// nowhere (walltime_exceeds_member), but where the environment's
+// directive --time, which wins over its parameters, holds them; and an
+// environment whose directive the backend refuses can't be used, as one
+// the platform doesn't have.
 func TestEnvironmentRun(t *testing.T) {
 	parallel(t)
 	env, cluster, setUp, dir := batchRun(t, func(s *schedtest.State) { s.Partitions[0].DefaultTime = "02:00:00" })
@@ -142,13 +144,37 @@ func TestEnvironmentRun(t *testing.T) {
 		t.Errorf("the job longer than the walltime was submitted: %+v", jobs)
 	}
 
+	// The environment's directives win over its parameters, as the
+	// platform's script gives them last: a --time longer than the
+	// parameters' walltime is the walltime placement holds the job to, and
+	// sbatch is given, so a job that fits it, and not the parameters', runs.
+	longer := writeFile(t, "longer.yaml", `jobs:
+  longer:
+    runs-on:
+      environment: {cluster: hpc, name: batch}
+      params:
+        walltime: "00:30:00"
+        schedulerDirectives: "#SBATCH -t 1:00:00"
+    timeout: 40m
+    steps:
+      - run: echo longer in $SLURM_JOB_ID
+`)
+	r = endedWithin(t, startCommand(t, env, withEnvironments, "run", longer))
+	jobs = cluster.State(t).Jobs
+	if r.code != exitOK || len(jobs) != 3 || !strings.Contains(r.stdout, "longer step 0| longer in "+strconv.Itoa(jobs[2].ID)+"\n") {
+		t.Fatalf("meridian run of a job longer than the parameters' walltime, and not the directive's: %+v\nthe jobs: %+v", r, jobs)
+	}
+	if times := slices.DeleteFunc(slices.Clone(jobs[2].Argv), func(a string) bool { return !strings.HasPrefix(a, "--time") }); !slices.Equal(times, []string{"--time=60"}) {
+		t.Errorf("the job longer than the parameters' walltime was submitted with %q", jobs[2].Argv)
+	}
+
 	// An environment the backend can't use, and one the platform doesn't
 	// have, fail the run as it is created.
 	for name, tc := range map[string]struct {
 		environment string
 		kind        *problems.Kind
 	}{
-		"refused": {"{cluster: hpc, name: batch}\n      params: {schedulerDirectives: '#SBATCH --time=5'}", problems.SchedulerDirectiveRefused},
+		"refused": {"{cluster: hpc, name: batch}\n      params: {schedulerDirectives: '#SBATCH --output=/tmp/x'}", problems.SchedulerDirectiveRefused},
 		"unknown": {"{cluster: hpc, name: other}", problems.EnvironmentUnknown},
 	} {
 		w := writeFile(t, name+".yaml", "jobs:\n  main:\n    runs-on:\n      environment: "+tc.environment+"\n    steps:\n      - run: echo main\n")
@@ -157,7 +183,7 @@ func TestEnvironmentRun(t *testing.T) {
 			t.Errorf("meridian run of an environment %s: %+v", name, r)
 		}
 	}
-	if jobs := cluster.State(t).Jobs; len(jobs) != 2 {
+	if jobs := cluster.State(t).Jobs; len(jobs) != 3 {
 		t.Errorf("the cluster's jobs are %+v", jobs)
 	}
 }

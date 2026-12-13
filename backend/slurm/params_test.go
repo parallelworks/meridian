@@ -105,9 +105,6 @@ func TestSettingsFromParams(t *testing.T) {
 		{"{\"schedulerDirectives\":\"  \\t\\n#SBATCH\\t-C  a100\\t--comment=a#b -k\\r\\n#SBATCH\\n#sbatch --output=/x\\n# SBATCH --output=/x\\n  # --output=/x\\n#SBATCH--mail-type=END\\n\"}", with(func(s *envSettings) {
 			s.directives = append(s.directives, "-C a100 --comment=a", "--mail-type=END")
 		})},
-		// The setting of a task's CPUs passes beside a directive that sets
-		// the CPUs of a task where it isn't set.
-		{`{"schedulerDirectives":"#SBATCH -c 2"}`, with(func(s *envSettings) { s.directives = append(s.directives, "-c 2") })},
 	} {
 		raw, err := SettingsFromParams("env", "debug", paramsOf(t, tc.params))
 		if err != nil {
@@ -228,26 +225,164 @@ func TestSettingsFromParamsRefuses(t *testing.T) {
 		t.Errorf("a partition that is no name: %v", got.Params)
 	}
 	// A directive the backend refuses, as groups.yaml's, makes the
-	// environment one that can't be used; and so does one that sets what
-	// a parameter sets: the job's tasks, and the CPUs of a task beside
-	// cpusPerTask.
+	// environment one that can't be used, of the line as it is written, a
+	// folded option before it or not; so does one that gives a setting a
+	// value it can't hold (value), and --oversubscribe, which sbatch won't
+	// take beside --exclusive; and so does --cpus-per-gpu beside the CPUs
+	// of a task, of the parameter or of a directive.
 	for params, want := range map[string][3]string{
-		`{"schedulerDirectives":"#SBATCH -C ib\n#SBATCH --output=/tmp/x"}`:      {"--output=/tmp/x", "--output", "meridian"},
-		`{"schedulerDirectives":"#SBATCH --time=5"}`:                            {"--time=5", "--time", "meridian"},
-		`{"schedulerDirectives":"#SBATCH -p gpu"}`:                              {"-p gpu", "--partition", "partition"},
-		`{"schedulerDirectives":"#SBATCH -N 2"}`:                                {"-N 2", "--nodes", "nodes"},
-		`{"schedulerDirectives":"#SBATCH --exclusive"}`:                         {"--exclusive", "--exclusive", "exclusive"},
-		`{"schedulerDirectives":"#SBATCH -C ib extra"}`:                         {"-C ib extra", "extra", "operand"},
-		`{"schedulerDirectives":"#SBATCH --ntasks=4"}`:                          {"--ntasks=4", "--ntasks", "meridian"},
-		`{"schedulerDirectives":"#SBATCH -Cib -n2"}`:                            {"-Cib -n2", "--ntasks", "meridian"},
-		`{"cpusPerTask":2,"schedulerDirectives":"#SBATCH -c 4"}`:                {"-c 4", "--cpus-per-task", "cpus-per-task"},
-		`{"cpusPerTask":2,"schedulerDirectives":"#SBATCH --cpus-per-gpu=4"}`:    {"--cpus-per-gpu=4", "--cpus-per-gpu", "cpus-per-task"},
-		`{"cpusPerTask":"2","schedulerDirectives":"#SBATCH --cpus-per-t=4 -k"}`: {"--cpus-per-t=4 -k", "--cpus-per-task", "cpus-per-task"},
+		`{"schedulerDirectives":"#SBATCH -C ib\n#SBATCH --output=/tmp/x"}`:    {"--output=/tmp/x", "--output", "meridian"},
+		`{"schedulerDirectives":"#SBATCH -N 2 --output=/tmp/x"}`:              {"-N 2 --output=/tmp/x", "--output", "meridian"},
+		`{"schedulerDirectives":"#SBATCH --chdir=/tmp"}`:                      {"--chdir=/tmp", "--chdir", "meridian"},
+		`{"schedulerDirectives":"#SBATCH -J x"}`:                              {"-J x", "--job-name", "meridian"},
+		`{"schedulerDirectives":"#SBATCH -a 1-2"}`:                            {"-a 1-2", "--array", "meridian"},
+		`{"schedulerDirectives":"#SBATCH --dependency=afterok:1"}`:            {"--dependency=afterok:1", "--dependency", "meridian"},
+		`{"schedulerDirectives":"#SBATCH --export=NONE"}`:                     {"--export=NONE", "--export", "environment"},
+		`{"schedulerDirectives":"#SBATCH --wrap=x"}`:                          {"--wrap=x", "--wrap", "meridian"},
+		`{"schedulerDirectives":"#SBATCH -H"}`:                                {"-H", "--hold", "meridian"},
+		`{"schedulerDirectives":"#SBATCH --time-min=5"}`:                      {"--time-min=5", "--time-min", "meridian"},
+		`{"schedulerDirectives":"#SBATCH --core-spec=1"}`:                     {"--core-spec=1", "--core-spec", "exclusive"},
+		`{"schedulerDirectives":"#SBATCH --thread-spec=1"}`:                   {"--thread-spec=1", "--thread-spec", "exclusive"},
+		`{"schedulerDirectives":"#SBATCH -s"}`:                                {"-s", "--oversubscribe", "exclusive"},
+		`{"exclusive":false,"schedulerDirectives":"#SBATCH --oversubscribe"}`: {"--oversubscribe", "--oversubscribe", "exclusive"},
+		`{"schedulerDirectives":"#SBATCH -C ib extra"}`:                       {"-C ib extra", "extra", "operand"},
+		// sbatch refuses it too, as either of --time and --time-min.
+		`{"schedulerDirectives":"#SBATCH --tim=7"}`: {"--tim=7", "--tim", "ambiguous"},
+		// Values a setting can't hold.
+		`{"schedulerDirectives":"#SBATCH -N 2-4"}`:                    {"-N 2-4", "--nodes", "value"},
+		`{"schedulerDirectives":"#SBATCH --nodes=0"}`:                 {"--nodes=0", "--nodes", "value"},
+		`{"schedulerDirectives":"#SBATCH -n 0"}`:                      {"-n 0", "--ntasks", "value"},
+		`{"schedulerDirectives":"#SBATCH --cpus-per-task=x"}`:         {"--cpus-per-task=x", "--cpus-per-task", "value"},
+		`{"schedulerDirectives":"#SBATCH -t UNLIMITED"}`:              {"-t UNLIMITED", "--time", "value"},
+		`{"schedulerDirectives":"#SBATCH -t 0"}`:                      {"-t 0", "--time", "value"},
+		`{"schedulerDirectives":"#SBATCH -t 1h"}`:                     {"-t 1h", "--time", "value"},
+		`{"schedulerDirectives":"#SBATCH -A a,b"}`:                    {"-A a,b", "--account", "value"},
+		`{"schedulerDirectives":"#SBATCH --qos="}`:                    {"--qos=", "--qos", "value"},
+		`{"schedulerDirectives":"#SBATCH -p gpu,cpu"}`:                {"-p gpu,cpu", "--partition", "value"},
+		`{"schedulerDirectives":"#SBATCH --reservation=r:1"}`:         {"--reservation=r:1", "--reservation", "value"},
+		`{"schedulerDirectives":"#SBATCH --exclusive=user"}`:          {"--exclusive=user", "--exclusive", "value"},
+		`{"schedulerDirectives":"#SBATCH --exclusive=mcs"}`:           {"--exclusive=mcs", "--exclusive", "value"},
+		`{"schedulerDirectives":"#SBATCH --exclusive=oversubscribe"}`: {"--exclusive=oversubscribe", "--exclusive", "value"},
+		// The CPUs of a task, of the parameter or of a directive, refuse
+		// --cpus-per-gpu beside them, as groups.yaml's cpus-per-task does.
+		`{"cpusPerTask":2,"schedulerDirectives":"#SBATCH --cpus-per-gpu=4"}`: {"--cpus-per-gpu=4", "--cpus-per-gpu", "cpus-per-task"},
+		`{"schedulerDirectives":"#SBATCH -c 2 --cpus-per-gpu=4"}`:            {"--cpus-per-gpu=4", "--cpus-per-gpu", "cpus-per-task"},
+		`{"schedulerDirectives":"#SBATCH --cpus-per-gpu=4\n#SBATCH -c2"}`:    {"--cpus-per-gpu=4", "--cpus-per-gpu", "cpus-per-task"},
 	} {
 		_, err := SettingsFromParams("env", "debug", paramsOf(t, params))
 		got := kindtest.Want(t, err, problems.SchedulerDirectiveRefused)
 		if got.Params["directive"] != want[0] || got.Params["option"] != want[1] || got.Params["reason"] != want[2] || got.Params["member"] != "env" {
 			t.Errorf("%s: params %v, want %v", params, got.Params, want)
 		}
+	}
+}
+
+// TestSettingsFromParamsFolds checks that an environment's directives win
+// over its parameters, and over its partition, as the platform's script
+// gives them after the options of its parameters: each option a parameter
+// or a setting owns, in its long form, its short form, a start of its
+// name, and its value after = or as the next argument, sets that setting,
+// or the tasks' directive, in their place, the last of several winning;
+// what else a line gives stays a directive, in its long form where some
+// of the line was taken, and a line all of whose options were taken is
+// none.
+func TestSettingsFromParamsFolds(t *testing.T) {
+	t.Parallel()
+	defaults := envSettings{Partition: "debug", Nodes: 1, Exclusive: true, directives: []string{"--ntasks=1"}}
+	with := func(f func(*envSettings)) envSettings {
+		s := defaults
+		s.directives = slices.Clone(s.directives)
+		f(&s)
+		return s
+	}
+	ntasks := func(n string) envSettings {
+		return with(func(s *envSettings) { s.directives = []string{"--ntasks=" + n} })
+	}
+	cpus := func(n int) envSettings { return with(func(s *envSettings) { s.CPUsPerTask = n }) }
+	walltime := func(n int64) envSettings { return with(func(s *envSettings) { s.WalltimeSeconds = n }) }
+	nodes := func(n int) envSettings { return with(func(s *envSettings) { s.Nodes = n }) }
+	for params, want := range map[string]envSettings{
+		// ntasks: one directive, the environment's, in the parameter's place.
+		`{"schedulerDirectives":"#SBATCH --ntasks=4"}`:               ntasks("4"),
+		`{"schedulerDirectives":"#SBATCH --ntasks 4"}`:               ntasks("4"),
+		`{"schedulerDirectives":"#SBATCH -n 3"}`:                     ntasks("3"),
+		`{"schedulerDirectives":"#SBATCH -n3"}`:                      ntasks("3"),
+		`{"ntasks":8,"schedulerDirectives":"#SBATCH -n 2"}`:          ntasks("2"),
+		`{"schedulerDirectives":"#SBATCH -n 2\n#SBATCH --ntasks=5"}`: ntasks("5"),
+		// cpus-per-task.
+		`{"schedulerDirectives":"#SBATCH --cpus-per-task=4"}`:    cpus(4),
+		`{"schedulerDirectives":"#SBATCH --cpus-per-t 4"}`:       cpus(4),
+		`{"schedulerDirectives":"#SBATCH -c4"}`:                  cpus(4),
+		`{"cpusPerTask":8,"schedulerDirectives":"#SBATCH -c 2"}`: cpus(2),
+		`{"schedulerDirectives":"#SBATCH -c 1\n#SBATCH -c 2"}`:   cpus(2),
+		// walltime, of Slurm's --time forms: a number is minutes.
+		`{"schedulerDirectives":"#SBATCH --time=90"}`:                        walltime(5400),
+		`{"schedulerDirectives":"#SBATCH --time 1:30:00"}`:                   walltime(5400),
+		`{"schedulerDirectives":"#SBATCH -t 1-0"}`:                           walltime(86400),
+		`{"schedulerDirectives":"#SBATCH -t7"}`:                              walltime(420),
+		`{"walltime":"00:30:00","schedulerDirectives":"#SBATCH -t 1:00:00"}`: walltime(3600),
+		`{"schedulerDirectives":"#SBATCH -t 10 -t 20"}`:                      walltime(1200),
+		// nodes.
+		`{"schedulerDirectives":"#SBATCH --nodes=3"}`:          nodes(3),
+		`{"schedulerDirectives":"#SBATCH --nodes 3"}`:          nodes(3),
+		`{"schedulerDirectives":"#SBATCH -N2"}`:                nodes(2),
+		`{"numNodes":4,"schedulerDirectives":"#SBATCH -N 2"}`:  nodes(2),
+		`{"schedulerDirectives":"#SBATCH -N 2\n#SBATCH -N 3"}`: nodes(3),
+		// account, qos, reservation and partition, the environment's
+		// partition among them.
+		`{"schedulerDirectives":"#SBATCH -A proj"}`:                   with(func(s *envSettings) { s.Account = "proj" }),
+		`{"account":"x","schedulerDirectives":"#SBATCH --accou=y"}`:   with(func(s *envSettings) { s.Account = "y" }),
+		`{"schedulerDirectives":"#SBATCH -A a\n#SBATCH --account b"}`: with(func(s *envSettings) { s.Account = "b" }),
+		`{"qos":"low","schedulerDirectives":"#SBATCH -q high"}`:       with(func(s *envSettings) { s.QOS = "high" }),
+		`{"schedulerDirectives":"#SBATCH --qo=high"}`:                 with(func(s *envSettings) { s.QOS = "high" }),
+		`{"schedulerDirectives":"#SBATCH --reserv=r1"}`:               with(func(s *envSettings) { s.Reservation = "r1" }),
+		`{"schedulerDirectives":"#SBATCH -p gpu"}`:                    with(func(s *envSettings) { s.Partition = "gpu" }),
+		`{"schedulerDirectives":"#SBATCH --parti=gpu"}`:               with(func(s *envSettings) { s.Partition = "gpu" }),
+		// exclusive, of no value or of exclusive, in any case.
+		`{"exclusive":false,"schedulerDirectives":"#SBATCH --exclusive"}`:           defaults,
+		`{"exclusive":false,"schedulerDirectives":"#SBATCH --exclusi"}`:             defaults,
+		`{"exclusive":false,"schedulerDirectives":"#SBATCH --exclusive=EXCLUSIVE"}`: defaults,
+		// What else a line gives stays a directive: in its long form where
+		// some of it was taken, as a bundle's, and as it is where none was.
+		`{"schedulerDirectives":"#SBATCH -N 2 -C ib -t 10"}`: with(func(s *envSettings) {
+			s.Nodes, s.WalltimeSeconds, s.directives = 2, 600, append(s.directives, "--constraint=ib")
+		}),
+		`{"schedulerDirectives":"#SBATCH -ON2\n#SBATCH -C ib\n#SBATCH -n 2"}`: with(func(s *envSettings) {
+			s.Nodes, s.directives = 2, []string{"--ntasks=2", "--overcommit", "-C ib"}
+		}),
+		// -k takes its value attached, as getopt_long reads an optional
+		// one: -kN2 is --no-kill=N2, of which nothing is taken.
+		`{"schedulerDirectives":"#SBATCH -kN2"}`: with(func(s *envSettings) { s.directives = append(s.directives, "-kN2") }),
+	} {
+		raw, err := SettingsFromParams("env", "debug", paramsOf(t, params))
+		if err != nil {
+			t.Errorf("%s: %v", params, err)
+			continue
+		}
+		if got := decoded(t, raw); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s:\n got %+v\nwant %+v", params, got, want)
+		}
+	}
+}
+
+// TestDirectivesUnfolded checks that a groups.yaml member's directives
+// fold nothing: one that sets what a setting does stays refused, as the
+// member names its settings itself; only a scheduler environment's are
+// folded (SettingsFromParams).
+func TestDirectivesUnfolded(t *testing.T) {
+	t.Parallel()
+	for directive, reason := range map[string]string{
+		"-N 2": "nodes", "-p gpu": "partition", "-A proj": "account", "-q high": "qos", "--reservation=r1": "reservation",
+		"--exclusive": "exclusive", "-t 10": "meridian",
+	} {
+		_, err := new(Scheduler).Settings("m", jsontext.Value(`{"directives":["`+directive+`"]}`))
+		if got := kindtest.Want(t, err, problems.SchedulerDirectiveRefused); got.Params["reason"] != reason {
+			t.Errorf("%s: %v", directive, got.Params)
+		}
+	}
+	// --ntasks and --cpus-per-task, which set a job's cpu, stay directives.
+	got, err := new(Scheduler).Settings("m", jsontext.Value(`{"directives":["-n 4","-c 2"]}`))
+	if err != nil || len(got.Directives) != 2 || got.CPUsPerTask != 0 {
+		t.Errorf("--ntasks and --cpus-per-task: %+v, %v", got, err)
 	}
 }

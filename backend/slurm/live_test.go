@@ -291,6 +291,42 @@ func TestLiveScriptDirectives(t *testing.T) {
 	}
 }
 
+// TestLiveExclusive checks that sbatch won't take --oversubscribe beside
+// --exclusive, whichever gives which, the member's exclusive on the
+// command line, as Meridian gives it, or the script's own lines, as a
+// platform's script gives an environment's directives after its
+// parameters' options; and takes each alone. SettingsFromParams so
+// refuses an environment's --oversubscribe rather than folding it into
+// exclusive.
+func TestLiveExclusive(t *testing.T) {
+	slurmtest.Required(t)
+	slurmtest.CancelJobs(t)
+	s := &Scheduler{}
+	for _, tc := range []struct {
+		script    string
+		exclusive bool
+		refused   bool
+	}{
+		{"#SBATCH -s", true, true},
+		{"#SBATCH --exclusive\n#SBATCH --oversubscribe", false, true},
+		{"#SBATCH -s\n#SBATCH --exclusive=user", false, true},
+		{"#SBATCH -s", false, false},
+		{"#SBATCH --exclusive=oversubscribe", true, false},
+	} {
+		job := &batch.Job{
+			Name: liveName("exclusive"), Dir: t.TempDir(), Script: []byte("#!/bin/sh\n" + tc.script + "\nexit 0\n"), Environ: os.Environ(),
+			WalltimeSeconds: 90, Settings: &batch.Settings{Partition: "debug", Exclusive: tc.exclusive}, Cluster: slurmtest.Cluster,
+		}
+		_, err := s.Estimate(t.Context(), job)
+		if got := err != nil && strings.Contains(err.Error(), "mutually exclusive"); got != tc.refused || err != nil && !got {
+			t.Errorf("%q, exclusive %v: refused %v, want %v (%v)", tc.script, tc.exclusive, got, tc.refused, err)
+		}
+	}
+	if left := slurmtest.Jobs(t); left != "" {
+		t.Errorf("Estimate submitted %s", left)
+	}
+}
+
 // TestLiveEstimate checks what Estimate reads of sbatch --test-only on
 // the idle node, a job that starts now, and that sbatch's refusal of a
 // constraint no node has is a rejection; and what Nodes reads of sinfo: n1,

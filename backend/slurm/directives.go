@@ -54,6 +54,10 @@ const (
 	refusedOutput      = "output"
 	refusedEnvironment = "environment"
 	refusedIsolation   = "isolation"
+	// refusedValue is an option of a scheduler environment's directive
+	// that sets what one of the member's settings does, to a value the
+	// setting can't hold (SettingsFromParams).
+	refusedValue = "value"
 )
 
 var (
