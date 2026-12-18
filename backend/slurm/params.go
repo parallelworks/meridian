@@ -328,8 +328,8 @@ var magicWords = []string{"#SBATCH", "#SLURM"}
 // is, and a quote, " or ', grouping what is up to the next of it; an
 // unquoted, unescaped # ending the line, even within an argument; and an
 // argument that is none, as "" or a # alone, ending it too. A backslash
-// before a space is read as 24.11 reads it, a space within the argument,
-// where 21.08 to 23.11 end the argument at the backslash, and read what
+// before a space is read as 24.05 and later read it, a space within the
+// argument, where 21.08 to 23.11 end the argument at the backslash, and read what
 // is after the space as another: either way a line that holds it is
 // refused, of reason space, or as a directive of an argument that isn't
 // an option. Every other line that starts with # is a comment.
@@ -698,7 +698,9 @@ func sbatchNodes(v string) (int, error) {
 		return 0, errValue
 	}
 	n, err := strconv.ParseInt(m[1], 10, 64)
-	if err != nil {
+	// Past INT_MAX before its multipliers, a count is none, whatever they
+	// make of it, which, of 2^31 at most, can't wrap an int64.
+	if err != nil || n > math.MaxInt32 {
 		return 0, errValue
 	}
 	if m[2] != "" {
