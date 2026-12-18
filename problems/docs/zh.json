@@ -2797,7 +2797,7 @@
   },
   "resources_exceed_member": {
     "title": "作业请求的超过其成员提供的",
-    "why": "成员提供它在 groups.yaml 中声明的资源；对于未声明任何资源的本地后端成员，则提供主机的 CPU 和内存，除非声明否则不提供 GPU。作业的 resources: 请求超过这些时，永远无法在那里运行，因此放置时会排除该成员，如果其组中有其他成员能提供足够的资源，则把作业放置到那里。",
+    "why": "成员提供它在 groups.yaml 中声明的资源；对于未声明任何资源的本地后端成员，则提供主机的 CPU 和内存，除非声明否则不提供 GPU。作业的 resources: 请求超过这些时，永远无法在那里运行，因此放置时会排除该成员，如果其组中有其他成员能提供足够的资源，则把作业放置到那里。slurm 成员的 cpus-per-task 会计为作业向节点请求的 CPU，次数为作业的节点所运行的任务数，与 Slurm 的请求方式一致，即使作业的 resources: 没有声明任何 CPU：cpus-per-task 无法放入任何节点的成员会因此对所有作业都被排除。",
     "fix": [
       "在作业的 resources: 中少请求一些，在 groups.yaml 中声明该成员提供的资源，或在有能提供足够资源的成员的组中运行该作业。"
     ]
@@ -3117,9 +3117,9 @@
   },
   "member_setting_invalid": {
     "title": "其后端无法使用的成员设置",
-    "why": "slurm 后端的成员在 groups.yaml 中接受以下设置：文本形式的 partition、account、qos 和 reservation；至少为 1 的整数 nodes；true 或 false 的 exclusive；文本形式的 gpu-type；写法与工作流的 timeout: 相同的时长 walltime；relay，由 network 和 ports 组成的映射：network（写作 relay.network）是 CIDR 表示法的网络，例如 10.1.0.0/16，其所有地址都必须是私有地址，成员的工作进程通过登录节点在其中的地址连接协调器；ports（写作 relay.ports）是监听的端口或端口范围，例如 60001-63000；以及 host，即登录节点：当它不是 Meridian 运行所在的机器时，Meridian 会通过 SSH 连接它，写作 ssh 别名，或主机的名称或地址。不接受的键、类型不对的值，或无法使用的值（例如含控制字符的文本）会被拒绝而不是被忽略，这样作业就绝不会以成员所说之外的方式提交。成员的 max-walltime 和 walltime 不能超过其分区的 MaxTime，调度器会让作业受该限制约束；如果集群没有默认分区，成员必须指定一个分区。登录节点上 relay 设置不同的成员各自在那里有自己的中继；中继运行期间会占用 SSH 连接的一个会话，独立于 Meridian 其他请求所用的 8 个，低于 sshd 默认的 MaxSessions（10）：因此 Meridian 在一个登录节点的连接上最多运行 2 个中继，其中继会成为第三个的成员会被拒绝（relays）。",
+    "why": "slurm 后端的成员在 groups.yaml 中接受以下设置：文本形式的 partition、account、qos 和 reservation；至少为 1 的整数 nodes；true 或 false 的 exclusive；true 或 false 的 oversubscribe，在分区允许时与其他作业共享节点的 CPU，不能与 exclusive 同时设置，因为 sbatch 自 23.11 起不接受 --oversubscribe 与 --exclusive 同用，而 Meridian 在所有版本上都拒绝两者同用（exclusive）；cpus-per-task，作业每个任务的 CPU 数，至少为 1 的整数；文本形式的 gpu-type；写法与工作流的 timeout: 相同的时长 walltime；relay，由 network 和 ports 组成的映射：network（写作 relay.network）是 CIDR 表示法的网络，例如 10.1.0.0/16，其所有地址都必须是私有地址，成员的工作进程通过登录节点在其中的地址连接协调器；ports（写作 relay.ports）是监听的端口或端口范围，例如 60001-63000；以及 host，即登录节点：当它不是 Meridian 运行所在的机器时，Meridian 会通过 SSH 连接它，写作 ssh 别名，或主机的名称或地址。不接受的键、类型不对的值，或无法使用的值（例如含控制字符的文本）会被拒绝而不是被忽略，这样作业就绝不会以成员所说之外的方式提交。成员的 max-walltime 和 walltime 不能超过其分区的 MaxTime，调度器会让作业受该限制约束；如果集群没有默认分区，成员必须指定一个分区。平台根据其调度器环境（由工作流的 runs-on: environment: 指定）所建的成员，以环境的字段为键，如 numNodes、walltime 和 schedulerDirectives，其值为工作流的 params: 覆盖在环境自身的值之上的结果。平台调度器环境的 schedulerDirectives 最多 4096 字节（long），除其任务的那一条外最多给出 63 条指令（many）。登录节点上 relay 设置不同的成员各自在那里有自己的中继；中继运行期间会占用 SSH 连接的一个会话，独立于 Meridian 其他请求所用的 8 个，低于 sshd 默认的 MaxSessions（10）：因此 Meridian 在一个登录节点的连接上最多运行 2 个中继，其中继会成为第三个的成员会被拒绝（relays）。",
     "fix": [
-      "按消息所说，修改 groups.yaml 中的设置。",
+      "按消息所说，修改 groups.yaml 中的设置；对于平台的调度器环境，修改环境中或工作流 runs-on: params: 中的字段。",
       "scontrol show partition 会显示分区的限制，以及哪个分区是默认分区。",
       "如果消息说某个成员会运行第三个中继，请给同一登录节点的成员相同的 relay 设置，或都不设置，让它们共用一个中继。"
     ]
@@ -3201,9 +3201,10 @@
   },
   "scheduler_directive_refused": {
     "title": "Meridian 不传给调度器的指令",
-    "why": "slurm 后端的成员可以在 groups.yaml 的 directives 中给 sbatch 自己的选项：每条是一个选项，按命令行的写法、不带 #SBATCH 书写，如 --constraint=a100 或 -C a100。Meridian 像 sbatch 那样读取每一条，包括只写出选项名开头的写法，并以长格式、在它自己的选项之前传给 sbatch。它会拒绝 sbatch 没有的选项、无法与其他选项区分的选项、sbatch 会当作作业脚本的非选项参数，以及 Meridian 自己设置的、或会破坏它运行作业方式的选项：作业的名称、输出、工作目录、时间限制、作业数组、依赖、重新排队、挂起、信号、作业的环境（除 ALL 以外的任何 --export 都会把 sbatch 自己的环境连同令牌放进去，--get-user-env 会放入登录环境）、运行作业所用的用户或容器、不是 Meridian 的脚本（如 --wrap 和 --bbf 给出的），以及会让 sbatch 不提交作业或改变其输出的选项。分区、账户、QoS、预留、节点数，以及 --core-spec 和 --thread-spec 也会要求的独占整个节点，是成员的设置，Meridian 会在指令之后把它们传给 sbatch。指令不会被忽略，而是在读取 groups.yaml 时在其所在行被拒绝，并在放置作业时再次被拒绝，这样作业就绝不会以与成员所述不同的方式提交。",
+    "why": "slurm 后端的成员可以在 groups.yaml 的 directives 中给 sbatch 自己的选项：每条是一个选项，按命令行的写法、不带 #SBATCH 书写，如 --constraint=a100 或 -C a100。Meridian 像 sbatch 那样读取每一条，包括只写出选项名开头的写法，并以长格式、在它自己的选项之前传给 sbatch。它会拒绝 sbatch 没有的选项、无法与其他选项区分的选项、sbatch 会当作作业脚本的非选项参数，以及 Meridian 自己设置的、或会破坏它运行作业方式的选项：作业的名称、输出、工作目录、时间限制、作业数组、依赖、重新排队、挂起、信号、作业的环境（除 ALL 以外的任何 --export 都会把 sbatch 自己的环境连同令牌放进去，--get-user-env 会放入登录环境）、运行作业所用的用户或容器、不是 Meridian 的脚本（如 --wrap 和 --bbf 给出的），以及会让 sbatch 不提交作业或改变其输出的选项。分区、账户、QoS、预留、节点数，以及 --core-spec 和 --thread-spec 也会要求的独占整个节点，是成员的设置，Meridian 会在指令之后把它们传给 sbatch；成员的 cpus-per-task 设置任务的 CPU 时也是如此，此时 --cpus-per-task，以及 sbatch 不接受与之同用的 --cpus-per-gpu 和 cpu 的 --tres-per-task（后者自 24.11 起），会被拒绝。平台的调度器环境以其 schedulerDirectives 中的 #SBATCH 行给出指令，每行都以同样的方式读取；但设置环境参数或成员设置所设置内容的选项（--ntasks、--cpus-per-task、--time、--nodes、--account、--qos、--reservation、--partition 和 --exclusive）会取而代之地设置它，有多个时最后一个生效，因为平台自己的脚本把指令写在参数的选项之后。其值为该设置无法容纳的（例如节点数范围、不限时间或 --exclusive=user）会被拒绝（value）。--oversubscribe 和 --exclusive=oversubscribe 会代替 exclusive 设置 oversubscribe；但 sbatch 自 23.11 起不接受 --oversubscribe 与任何值的 --exclusive 同用，无论哪个在后，而环境的 exclusive 为 true 时平台的脚本会写出 --exclusive，因此这样的环境中的 --oversubscribe 会像平台自己的作业在那里一样被拒绝（oversubscribe）。Meridian 在所有版本上都拒绝它：在 21.08 至 23.02 上，sbatch 取两者中后出现的一个，平台的作业会以 oversubscribe 运行，而 Meridian 拒绝它。schedulerDirectives 的行按 sbatch 读取脚本行的方式读取：#SLURM 行与 #SBATCH 行相同，去掉引号和反斜杠，引号外的 # 结束该行。指令无法承载的行会被拒绝并指出该行：空白之后的 #SBATCH 或 #SLURM，sbatch 将其读作注释（indented）；不是注释、平台的脚本会执行的行（command）；按 sbatch 的读法含有引号或反斜杠的参数（quote）或含有空白的参数（space）；控制字符（control）；超过 1024 字节的行（long）；sbatch 会拒绝的未闭合引号或以 : 开头的参数（syntax）；以及开始异构作业另一组件的 hetjob 或 packjob（hetjob）。#PBS 或 #BSUB 行也会被拒绝（pbs）：sbatch 会把它们当作自己的选项，在 #SBATCH 行之后读取，因此它们优先，例如把 #PBS -q 读作分区，而 Meridian 不会把这一行传给调度器；除非有某一行给出 --ignore-pbs，使 sbatch 不读取它们。指令不会被忽略，而是在读取 groups.yaml 时在其所在行被拒绝，并在放置作业时再次被拒绝，这样作业就绝不会以与成员所述不同的方式提交。",
     "fix": [
       "按消息所说更正 groups.yaml 中的指令，或者用消息指出的成员设置来设置它要设置的内容。",
+      "对于平台的调度器环境，请按消息所说更正其 schedulerDirectives 中的那一行，或运行的 params:。若为 oversubscribe，请把 exclusive 设为 false，或去掉 -s：sbatch 自 23.11 起拒绝它与 --exclusive 同用，而 Meridian 在所有版本上都拒绝。若为 value，请给出一个节点数而不是范围、一个分区而不是列表，以及有限的时间。若为 cpus-per-task，请去掉 cpusPerTask 和 -c，或去掉 --cpus-per-gpu 和 cpu 的 --tres-per-task。若为 quote 或 space，请不带所需的引号或空白写出该值，或以其他方式设置它。若为 indented，请去掉该行 # 之前的空白；若为 command，请去掉该行或把它改成注释；若为 long、control、syntax 或 hetjob，请缩短该行、去掉控制字符、闭合引号，或去掉 hetjob。若为 pbs，请把 #PBS 或 #BSUB 行的选项写成 #SBATCH 行，或者在平台的作业不依赖它们时，在某个 #SBATCH 行上给出 --ignore-pbs。",
       "sbatch --help 会列出 sbatch 的选项。"
     ]
   },
@@ -3212,6 +3213,14 @@
     "why": "成员的指令如果设置作业的 CPU、内存或 GPU，如 --mem=64G 或 --gres=gpu:2，就是为在 resources: 中不声明该资源的作业准备的。声明了它的作业会把它请求两次，而 sbatch 最后读取的 Meridian 自己的选项会压过成员所述，因此放置时会为这个作业排除该成员，并在组内有其他成员能接受时把它放到那里。设置 CPU 的指令是设置节点的任务数或任务的 CPU 数的指令（Meridian 为作业的 cpu 也设置这些）：--ntasks、--ntasks-per-node、--tasks-per-node、--cpus-per-task、--ntasks-per-gpu、--ntasks-per-tres 和 --tres-per-task，sbatch 不接受与 --cpus-per-task 同用的 --cpus-per-gpu，以及可能让作业得到更少 CPU 的 --overcommit；只选择节点、或只会让作业得到更多 CPU 的指令，如 --hint、--threads-per-core 或 --mincpus，会通过；设置内存的是 --mem、--mem-per-cpu 和 --mem-per-gpu；设置 GPU 的是最后一个值会替换其他值的 --gres、以 --gpus 开头的选项、--ntasks-per-gpu、--ntasks-per-tres 和 --tres-per-task。",
     "fix": [
       "从作业的 resources: 中去掉该资源，让指令来设置它，或者在一个其成员的指令不设置它的组中运行作业。"
+    ]
+  },
+  "scheduler_setting_conflict": {
+    "title": "设置了作业 resources: 所设置内容的设置",
+    "why": "成员的设置如果设置作业的 CPU，如 cpus-per-task（作业每个任务的 CPU 数），就是为在 resources: 中不声明该资源的作业准备的。声明了它的作业会把它请求两次，而两者无法同时成立，因此放置时会为这个作业排除该成员，并在组内有其他成员能接受时把它放到那里。该设置本身是有效的：成员会运行所有不声明 CPU 的作业。平台的调度器环境由其参数 cpusPerTask 或其 schedulerDirectives 中的 -c 给出 cpus-per-task。",
+    "fix": [
+      "请从作业的 resources: 中去掉该资源，让成员的设置来设置它，或者在有不带该设置的成员的组中运行该作业。",
+      "对于平台的调度器环境，请从运行的 params: 中去掉 cpusPerTask，或从环境的 schedulerDirectives 中去掉 -c。"
     ]
   },
   "scheduler_command_missing": {

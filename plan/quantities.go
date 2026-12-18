@@ -92,23 +92,33 @@ func readCount(v any) (int, bool) {
 }
 
 // readBool reads a value that turns something on or off, as format 1 reads
-// ignore-errors: true or false, text that reads as one, or a number, which
-// is true unless it is 0. Anything else is def.
+// ignore-errors (ParseBool). Anything else is def.
 func readBool(v any, def bool) bool {
+	if b, ok := ParseBool(v); ok {
+		return b
+	}
+	return def
+}
+
+// ParseBool reads a value that turns something on or off, as format 1
+// reads ignore-errors: true or false, text that reads as one, as
+// strconv.ParseBool reads it, or a number, which is true unless it is 0.
+// ok is false for anything else.
+func ParseBool(v any) (b, ok bool) {
 	v = wide(v)
 	switch v := v.(type) {
 	case bool:
-		return v
+		return v, true
 	case string:
 		if b, err := strconv.ParseBool(v); err == nil {
-			return b
+			return b, true
 		}
 	case int64:
-		return v != 0
+		return v != 0, true
 	case float64:
-		return v != 0 && !math.IsNaN(v)
+		return v != 0 && !math.IsNaN(v), true
 	}
-	return def
+	return false, false
 }
 
 // wide returns v with an int, as Go values given to a Value can hold, as

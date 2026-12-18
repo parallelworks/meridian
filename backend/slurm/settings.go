@@ -27,15 +27,16 @@ const maxWalltime = 366 * 24 * 60 * 60
 
 // Settings decodes a member's settings: partition, account, qos,
 // reservation and gpu-type, names as Slurm's are; host, a host's name
-// (validHost); nodes, a whole number of at least 1; exclusive, true or
-// false; walltime, a duration as a job's timeout: is written; relay, a
+// (validHost); nodes and cpus-per-task, whole numbers of at least 1;
+// exclusive and oversubscribe, true or false, never both true; walltime, a duration as a job's timeout: is written; relay, a
 // mapping of network, a private network in CIDR notation, and ports, a port
 // or a range of them, as 60001-63000; and directives, a list of sbatch's
 // options, each as a command line gives them (directives). A key it
 // doesn't take, a value of another type, or one it can't use is
 // member_setting_invalid, of the first such key, as they sort, relay's as
 // relay.network and relay.ports; and a directive sbatch would read
-// otherwise than as an option a member can give it,
+// otherwise than as an option a member can give it, or that sets the CPUs
+// of a task beside cpus-per-task (setsCPUsPerTask),
 // scheduler_directive_refused.
 func (*Scheduler) Settings(member string, raw jsontext.Value) (*batch.Settings, error) {
 	s := new(batch.Settings)
@@ -84,12 +85,23 @@ func (*Scheduler) Settings(member string, raw jsontext.Value) (*batch.Settings, 
 			if jsonv2.Unmarshal(v, &s.Exclusive) != nil {
 				err = invalid(key, "type")
 			}
+		case "oversubscribe":
+			if jsonv2.Unmarshal(v, &s.Oversubscribe) != nil {
+				err = invalid(key, "type")
+			}
+		case "cpus-per-task":
+			if jsonv2.Unmarshal(v, &s.CPUsPerTask) != nil {
+				err = invalid(key, "type")
+			} else if s.CPUsPerTask < 1 {
+				err = invalid(key, "value")
+			}
 		case "walltime":
 			err = walltime(v, &s.WalltimeSeconds, invalid)
 		case "relay":
 			err = relay(v, &s.Relay, invalid)
 		case "directives":
-			s.Directives, err = directives(member, v, invalid)
+			// cpus-per-task, which sorts before it, is read by then.
+			s.Directives, err = directives(member, v, s.CPUsPerTask, invalid)
 		default:
 			err = invalid(key, "unknown")
 		}
@@ -97,15 +109,104 @@ func (*Scheduler) Settings(member string, raw jsontext.Value) (*batch.Settings, 
 			return nil, err
 		}
 	}
+	s.TasksPerNode = tasksPerNode(s)
+	// sbatch, from 23.11, won't take --oversubscribe beside --exclusive,
+	// in either order (TestLiveExclusive), and Meridian refuses the two on
+	// every release.
+	if s.Exclusive && s.Oversubscribe {
+		return nil, invalid("oversubscribe", "exclusive")
+	}
 	return s, nil
+}
+
+// tasksPerNode returns the most tasks a node of a job of s runs, of
+// whose CPUs, cpus-per-task each, Slurm asks a node, as its directives
+// set them, the last of each winning, as slurmctld sizes a node's least
+// CPUs (pn_min_cpus, of _copy_job_desc_to_job_record, alike from 21.08 to
+// 24.11): --ntasks-per-node, or --tasks-per-node, its other name, though
+// --ntasks is fewer, as Slurm asks a node for all of them (TestLiveCPUsPerTask);
+// but one, where the job has one task, or overcommits, of which Slurm
+// asks a node for one task's CPUs; or else, where the member sets its
+// nodes, --ntasks over them, rounded up, as some node runs at least as
+// many as the others share, and one where there are fewer tasks than
+// nodes, which sbatch then gives the job only as many of as it has tasks;
+// or else 0, for one, as of --ntasks without nodes, which slurmctld can
+// spread over as many nodes as it takes, asking each for one task's CPUs.
+func tasksPerNode(s *batch.Settings) int {
+	perNode, ntasks, overcommit := 0, 0, false
+	for _, d := range s.Directives {
+		for _, a := range d.Args {
+			name, value, _ := strings.Cut(a, "=")
+			if name == "--overcommit" {
+				overcommit = true
+				continue
+			}
+			n, err := strconv.Atoi(value)
+			if err != nil || n < 1 {
+				continue
+			}
+			switch name {
+			case "--ntasks-per-node", "--tasks-per-node":
+				perNode = n
+			case "--ntasks":
+				ntasks = n
+			}
+		}
+	}
+	switch {
+	case overcommit, perNode > 0 && ntasks == 1:
+		return 1
+	case perNode > 0 || ntasks == 0:
+		return perNode
+	}
+	if s.Nodes == 0 {
+		return 0
+	}
+	return (ntasks + s.Nodes - 1) / s.Nodes
+}
+
+// setsCPUsPerTask returns scheduler_directive_refused, of reason
+// cpus-per-task, for the first option of the directive d of member that
+// sets the CPUs of a task, where the member's cpus-per-task does:
+// cpus-per-task, which the setting's own, given after it, would override;
+// cpus-per-gpu, which sbatch won't take beside it; and a tres-per-task of
+// cpu, which sbatch 24.11 won't take beside it ("You can not have
+// --tres-per-task=cpu= and --cpus-per-task"); or nil for none.
+func setsCPUsPerTask(member string, d batch.Directive, cpusPerTask int) error {
+	if cpusPerTask == 0 {
+		return nil
+	}
+	for _, a := range d.Args {
+		name, value, _ := strings.Cut(a, "=")
+		if name == "--cpus-per-task" || name == "--cpus-per-gpu" || name == "--tres-per-task" && tresCPU(value) {
+			return problems.SchedulerDirectiveRefused.Problem(problems.Params{"member": member, "directive": batch.Said(d.Text), "option": name, "reason": "cpus-per-task"})
+		}
+	}
+	return nil
+}
+
+// tresCPU reports whether a tres-per-task's list names cpu, as cpu=4 or
+// cpu:4, in any case.
+func tresCPU(list string) bool {
+	for item := range strings.SplitSeq(list, ",") {
+		typ, _, _ := strings.Cut(item, "=")
+		typ, _, _ = strings.Cut(typ, ":")
+		if strings.EqualFold(strings.TrimSpace(typ), "cpu") {
+			return true
+		}
+	}
+	return false
 }
 
 // directives decodes a member's directives: a list of at most
 // maxDirectives texts, each sbatch's options as a command line gives
 // them, split on spaces (validDirective), which parseDirective reads; or
 // member_setting_invalid for a list that isn't one, or
-// scheduler_directive_refused for the first directive it refuses.
-func directives(member string, v jsontext.Value, invalid func(key, reason string) error) ([]batch.Directive, error) {
+// scheduler_directive_refused for the first directive it refuses, in
+// their order, one that sets the CPUs of a task beside the member's
+// cpusPerTask among them (setsCPUsPerTask), so that the problem's
+// directive is the first refused, whatever why.
+func directives(member string, v jsontext.Value, cpusPerTask int, invalid func(key, reason string) error) ([]batch.Directive, error) {
 	var texts []string
 	if err := jsonv2.Unmarshal(v, &texts); err != nil {
 		return nil, invalid("directives", "type")
@@ -116,6 +217,9 @@ func directives(member string, v jsontext.Value, invalid func(key, reason string
 	out := make([]batch.Directive, 0, len(texts))
 	for _, text := range texts {
 		d, err := parseDirective(member, text)
+		if err == nil {
+			err = setsCPUsPerTask(member, d, cpusPerTask)
+		}
 		if err != nil {
 			return nil, err
 		}

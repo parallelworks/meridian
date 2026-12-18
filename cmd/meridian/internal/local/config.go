@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -421,7 +422,7 @@ func (f configFile) backendSettings(m *backend.Member, n, settings *yaml.Node) e
 	at := cmp.Or(settings, n)
 	if p.Code == problems.SchedulerDirectiveRefused.Code() {
 		if settings != nil {
-			at = directiveNode(m.Name, settings)
+			at = directiveNode(m, settings)
 		}
 		return f.problem(problems.SchedulerDirectiveRefused, at, maps.Clone(p.Params))
 	}
@@ -432,11 +433,16 @@ func (f configFile) backendSettings(m *backend.Member, n, settings *yaml.Node) e
 }
 
 // directiveNode returns the first of the directives of the settings n,
-// of the member named member, that its backend refuses, read alone, as
-// the problem says only the start of a long one; or else the directives'
-// key, or n.
-func directiveNode(member string, n *yaml.Node) *yaml.Node {
+// of the member m, that its backend refuses, read alone with the member's
+// other settings, as the problem says only the start of a long one; or
+// else the directives' key, or n.
+func directiveNode(m *backend.Member, n *yaml.Node) *yaml.Node {
 	key := settingNode(n, []string{"directives"})
+	// The other settings as they are, numbers among them, exactly.
+	var others map[string]jsontext.Value
+	if jsonv2.Unmarshal(m.Settings, &others) != nil {
+		return key
+	}
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		if n.Content[i] != key {
 			continue
@@ -444,11 +450,16 @@ func directiveNode(member string, n *yaml.Node) *yaml.Node {
 		if list := deref(n.Content[i+1]); list.Kind == yaml.SequenceNode {
 			for _, item := range list.Content {
 				item = deref(item)
-				one, err := jsonv2.Marshal(map[string][]string{"directives": {item.Value}})
+				directive, err := jsonv2.Marshal([]string{item.Value})
 				if err != nil {
 					continue
 				}
-				_, err = new(slurm.Scheduler).Settings(member, one)
+				others["directives"] = directive
+				one, err := jsonv2.Marshal(others)
+				if err != nil {
+					continue
+				}
+				_, err = new(slurm.Scheduler).Settings(m.Name, one)
 				if p, ok := errors.AsType[*problem.Problem](err); ok && p.Code == problems.SchedulerDirectiveRefused.Code() {
 					return item
 				}

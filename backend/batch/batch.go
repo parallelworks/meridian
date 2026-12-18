@@ -155,8 +155,15 @@ type Settings struct {
 	// Nodes is how many nodes a job asks for, or 0 for the scheduler's
 	// default.
 	Nodes int
-	// Exclusive asks for whole nodes.
-	Exclusive bool
+	// Exclusive asks for whole nodes, and Oversubscribe asks to share a
+	// node's CPUs with other jobs, where the partition lets it; never both,
+	// which Slurm's sbatch won't take together.
+	Exclusive, Oversubscribe bool
+	// CPUsPerTask fixes the CPUs of each of a job's tasks, or is 0: a job
+	// whose resources: declare cpu conflicts with it. TasksPerNode is the
+	// most tasks a node of a job runs, as the member's directives set them,
+	// or 0 for one: a node of the job holds CPUsPerTask times it.
+	CPUsPerTask, TasksPerNode int
 	// GPUType is the type of GPU a job's gpu resource asks for, or "".
 	GPUType string
 	// WalltimeSeconds fixes the walltime asked for, or is 0.
@@ -719,12 +726,13 @@ func (d *Driver) probe(ctx context.Context, m *backend.Member, demand backend.De
 	if prob != nil {
 		return backend.Fit{Problem: prob}, nil //nolint:nilerr // what is wrong with the member is the Fit's, not the call's
 	}
-	prob, err = d.offers(ctx, m, s, p, demand.Resources)
-	if err != nil {
-		return fitOf(err)
-	}
+	// A conflict first: of a job that declares what the member sets, the
+	// member's own ask, as its cpus-per-task, isn't the job's.
+	prob = conflict(m, s, demand.Resources)
 	if prob == nil {
-		prob = conflict(m, s, demand.Resources)
+		if prob, err = d.offers(ctx, m, s, p, demand.Resources); err != nil {
+			return fitOf(err)
+		}
 	}
 	if prob != nil {
 		fit.Problem = prob
@@ -771,14 +779,18 @@ func (d *Driver) probe(ctx context.Context, m *backend.Member, demand backend.De
 	return fit, nil
 }
 
-// offers returns resources_exceed_member where a job that asks for r
-// asks for more of a resource than m offers a node: what m declares, or
+// offers returns resources_exceed_member where a job that asks for r, its
+// CPUs of a node at least the member's cpus-per-task times the tasks a node
+// runs (Settings.TasksPerNode), asks for more of a resource than m offers
+// a node: what m declares, or
 // else what one node of its partition p offers of all the job asks of
 // what m doesn't declare (nodeProblem), which it asks the scheduler for
 // only where the job asks for what m doesn't declare; or nil where it
 // doesn't.
 func (d *Driver) offers(ctx context.Context, m *backend.Member, s *Settings, p Partition, r backend.Resources) (*problem.Problem, error) {
-	asks := [3]int64{r.MilliCPU, r.Memory, int64(r.GPU)}
+	// A member's CPUs of a task ask a node for them, as many times as it
+	// runs tasks, as the job's own cpu would.
+	asks := [3]int64{max(r.MilliCPU, int64(s.CPUsPerTask)*int64(max(s.TasksPerNode, 1))*1000), r.Memory, int64(r.GPU)}
 	declared := [3]int64{m.Resources.MilliCPU, m.Resources.Memory, int64(m.Resources.GPU)}
 	var undeclared [3]int64
 	for i := range asks {
@@ -805,8 +817,10 @@ func (d *Driver) offers(ctx context.Context, m *backend.Member, s *Settings, p P
 
 // conflict returns scheduler_directive_conflict for the first of m's
 // directives, its settings s's, that sets a resource r, a job's
-// resources:, declares, or nil for none: the driver's own option, which
-// the submit command reads last, would win over what the member says.
+// resources:, declares, or else scheduler_setting_conflict, of
+// cpus-per-task, where s fixes the CPUs of a task and r declares cpu; or
+// nil for none: the driver's own option, which the submit command reads
+// last, would win over what the member says.
 func conflict(m *backend.Member, s *Settings, r backend.Resources) *problem.Problem {
 	declared := map[string]bool{"cpu": r.MilliCPU > 0, "memory": r.Memory > 0, "gpu": r.GPU > 0}
 	for _, d := range s.Directives {
@@ -815,6 +829,9 @@ func conflict(m *backend.Member, s *Settings, r backend.Resources) *problem.Prob
 				return problems.SchedulerDirectiveConflict.Problem(problems.Params{"member": m.Name, "directive": Said(d.Text), "resource": resource})
 			}
 		}
+	}
+	if s.CPUsPerTask > 0 && declared["cpu"] {
+		return problems.SchedulerSettingConflict.Problem(problems.Params{"member": m.Name, "key": "cpus-per-task", "resource": "cpu"})
 	}
 	return nil
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/parallelworks/meridian/backend"
@@ -89,7 +90,7 @@ gpu:
       resources: {cpu: 4}
     - name: other
       backend: slurm
-      settings: {partition: gpu, relay: {network: 10.1.0.0/16, ports: 60001-63000}}
+      settings: {partition: gpu, cpus-per-task: 8, relay: {network: 10.1.0.0/16, ports: 60001-63000}}
     - name: queue
       backend: pbs
       settings: {queue: workq}
@@ -109,7 +110,7 @@ local:
 			MaxWalltimeSeconds: 86400, MarginSeconds: 300, DefaultTimeoutSeconds: 90,
 		},
 		{Name: "cluster", Backend: "slurm", Resources: backend.Resources{MilliCPU: 4000}},
-		{Name: "other", Backend: "slurm", Settings: []byte(`{"partition":"gpu","relay":{"network":"10.1.0.0/16","ports":"60001-63000"}}`)},
+		{Name: "other", Backend: "slurm", Settings: []byte(`{"cpus-per-task":8,"partition":"gpu","relay":{"network":"10.1.0.0/16","ports":"60001-63000"}}`)},
 		// A backend that isn't built checks none of its settings.
 		{Name: "queue", Backend: "pbs", Settings: []byte(`{"queue":"workq"}`)},
 	}}
@@ -144,6 +145,16 @@ func TestGroupsExample(t *testing.T) {
 	g, err := c.Group(t.Context(), "hpc")
 	if err != nil || len(g.Members) != 2 || g.Members[0].Backend != "slurm" || g.Members[0].MaxWalltimeSeconds != 86400 {
 		t.Errorf("the example's group hpc is %+v, %v", g, err)
+	}
+	// A job that asks for CPUs finds a member of hpc: cpus-per-task, which
+	// rules such a job out, is a member's of a group of its own.
+	for _, m := range g.Members {
+		if strings.Contains(string(m.Settings), "cpus-per-task") {
+			t.Errorf("the example's group hpc has cpus-per-task: %s", m.Settings)
+		}
+	}
+	if g, err := c.Group(t.Context(), "hpc-tasks"); err != nil || len(g.Members) != 1 || !strings.Contains(string(g.Members[0].Settings), `"cpus-per-task":8`) {
+		t.Errorf("the example's group hpc-tasks is %+v, %v", g, err)
 	}
 }
 
@@ -190,7 +201,11 @@ func TestGroupsFileRefuses(t *testing.T) {
 		// Two directives whose first 512 bytes, all a problem shows, are
 		// alike: the line is the one refused.
 		"slurm long directives": {"g:\n  members:\n    - name: a\n      backend: slurm\n      settings:\n        directives:\n          - --comment=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n          - --comment=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx y\n", problems.SchedulerDirectiveRefused, 8},
-		"slurm directives type": {"g:\n  members:\n    - name: a\n      backend: slurm\n      settings:\n        partition: debug\n        directives: --comment=x\n", problems.MemberSettingInvalid, 7},
+		// One refused beside a setting, at the directive.
+		"slurm directive beside a setting": {"g:\n  members:\n    - name: a\n      backend: slurm\n      settings:\n        cpus-per-task: 2\n        directives:\n          - --comment=x\n          - -c 4\n", problems.SchedulerDirectiveRefused, 9},
+		"slurm oversubscribe":              {"g:\n  members:\n    - name: a\n      backend: slurm\n      settings:\n        exclusive: true\n        oversubscribe: true\n", problems.MemberSettingInvalid, 7},
+		"slurm cpus-per-task":              {"g:\n  members:\n    - name: a\n      backend: slurm\n      settings:\n        cpus-per-task: two\n", problems.MemberSettingInvalid, 6},
+		"slurm directives type":            {"g:\n  members:\n    - name: a\n      backend: slurm\n      settings:\n        partition: debug\n        directives: --comment=x\n", problems.MemberSettingInvalid, 7},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := configDir(t, map[string]string{GroupsFile: tc.text})
@@ -203,6 +218,23 @@ func TestGroupsFileRefuses(t *testing.T) {
 				t.Errorf("the problem is at line %d, want %d", line, tc.line)
 			}
 		})
+	}
+	// Of two directives refused for different reasons, the problem names
+	// the first, in their order, and is at its line, whichever is first.
+	for _, tc := range []struct {
+		directives, want string
+		line             int
+	}{
+		{"          - -c 4\n          - --output=/tmp/o\n", "-c 4", 8},
+		{"          - --output=/tmp/o\n          - -c 4\n", "--output=/tmp/o", 8},
+		{"          - --comment=x\n          - --tres-per-task=cpu=2\n          - --output=/tmp/o\n", "--tres-per-task=cpu=2", 9},
+	} {
+		text := "g:\n  members:\n    - name: a\n      backend: slurm\n      settings:\n        cpus-per-task: 2\n        directives:\n" + tc.directives
+		_, err := LoadConfig(configDir(t, map[string]string{GroupsFile: text}), lookup(nil))
+		p := kindtest.Want(t, err, problems.SchedulerDirectiveRefused)
+		if line, _ := p.Params[problems.ParamLine].(int); line != tc.line || p.Params["directive"] != tc.want {
+			t.Errorf("%q: the problem names %v, at line %d, want %s at %d", tc.directives, p.Params["directive"], line, tc.want, tc.line)
+		}
 	}
 }
 

@@ -138,7 +138,7 @@ func estimateKey(job *Job, unit int64) string {
 	s, r := job.Settings, job.Resources
 	unit = max(unit, 1)
 	parts := []string{
-		s.Partition, s.Account, s.QOS, s.Reservation, strconv.Itoa(s.Nodes), strconv.FormatBool(s.Exclusive), s.GPUType,
+		s.Partition, s.Account, s.QOS, s.Reservation, strconv.Itoa(s.Nodes), strconv.FormatBool(s.Exclusive), strconv.FormatBool(s.Oversubscribe), strconv.Itoa(s.CPUsPerTask), s.GPUType,
 		strconv.FormatInt((job.WalltimeSeconds+unit-1)/unit, 10), strconv.FormatInt(r.MilliCPU, 10), strconv.FormatInt(r.Memory, 10), strconv.Itoa(r.GPU),
 	}
 	for _, d := range s.Directives {

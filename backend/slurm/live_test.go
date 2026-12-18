@@ -13,6 +13,7 @@ import (
 	"github.com/parallelworks/meridian/backend"
 	"github.com/parallelworks/meridian/backend/batch"
 	"github.com/parallelworks/meridian/internal/slurmtest"
+	"github.com/parallelworks/meridian/plan"
 )
 
 // The TestLive tests run Slurm's own commands, of make test-slurm's
@@ -254,6 +255,166 @@ func TestLiveAccounting(t *testing.T) {
 			t.Errorf("Accounting of job %s is %+v, want %+v", id, got[id], st)
 		}
 	}
+}
+
+// TestLiveScriptDirectives checks how sbatch reads a script's #SBATCH
+// lines, as a platform's scheduler environment gives its directives, which
+// SettingsFromParams reads as it does: each option of a line, split on
+// spaces or a tab, after #SBATCH with one or without; #SLURM's as
+// #SBATCH's; quotes removed, and a # in them, or after a backslash, none
+// of a comment's; up to a #, even within an option, or an argument that
+// is none, as ""; and no line that starts otherwise, as # SBATCH,
+// #sbatch, or #SBATCH after spaces. A constraint no node has, which
+// sbatch refuses, shows whether it read one. sbatch refuses a script of
+// DOS line breaks, which SettingsFromParams takes, deliberately, as a
+// platform's form gives text so, and its script writes the lines anew.
+// And sbatch reads a #PBS or #BSUB line as its own options, which
+// SettingsFromParams so refuses, but where --ignore-pbs is given.
+func TestLiveScriptDirectives(t *testing.T) {
+	slurmtest.Required(t)
+	slurmtest.CancelJobs(t)
+	s := &Scheduler{}
+	for script, read := range map[string]bool{
+		"#SBATCH --comment=x --constraint=nosuch":   true,
+		"#SBATCH\t--constraint=nosuch":              true,
+		"#SBATCH--constraint=nosuch":                true,
+		"#SBATCH --comment=x # --constraint=nosuch": false,
+		"#SBATCH --comment=x#y --constraint=nosuch": false,
+		"# SBATCH --constraint=nosuch":              false,
+		"#sbatch --constraint=nosuch":               false,
+		"  #SBATCH --constraint=nosuch":             false,
+		"#SLURM --comment=x --constraint=nosuch":    true,
+		"#SBATCH --constraint=\"nosuch\"":           true,
+		"#SBATCH --comment='x # y' -C nosuch":       true,
+		"#SBATCH --comment=x\\#y -C nosuch":         true,
+		"#SBATCH --comment=x \"\" -C nosuch":        false,
+	} {
+		job := &batch.Job{
+			Name: liveName("directives"), Dir: t.TempDir(), Script: []byte("#!/bin/sh\n" + script + "\nexit 0\n"), Environ: os.Environ(),
+			WalltimeSeconds: 90, Settings: &batch.Settings{Partition: "debug"}, Cluster: slurmtest.Cluster,
+		}
+		_, err := s.Estimate(t.Context(), job)
+		if got := err != nil && strings.Contains(err.Error(), "Invalid feature specification"); got != read || err != nil && !got {
+			t.Errorf("%q: sbatch read the constraint: %v, want %v (%v)", script, got, read, err)
+		}
+	}
+	dos := &batch.Job{
+		Name: liveName("directives"), Dir: t.TempDir(), Script: []byte("#!/bin/sh\r\n#SBATCH --comment=x\r\nexit 0\r\n"), Environ: os.Environ(),
+		WalltimeSeconds: 90, Settings: &batch.Settings{Partition: "debug"}, Cluster: slurmtest.Cluster,
+	}
+	if _, err := s.Estimate(t.Context(), dos); err == nil || !strings.Contains(err.Error(), "DOS line breaks") {
+		t.Errorf("a script of DOS line breaks: %v", err)
+	}
+	// #PBS and #BSUB lines, which sbatch reads as its own options, -q as
+	// its partition, which wins over the cluster's default, given here as
+	// no --partition on the command line: but where --ignore-pbs is given,
+	// on a line before them or after, and lines that start otherwise, as
+	// after whitespace, in another case, or # PBS, which are comments.
+	for script, read := range map[string]bool{
+		"#PBS -q nosuch":                        true,
+		"#BSUB -q nosuch":                       true,
+		"#PBS -q nosuch\n#SBATCH --ignore-pbs":  false,
+		"#SBATCH --ignore-pbs\n#BSUB -q nosuch": false,
+		"  #PBS -q nosuch":                      false,
+		"#pbs -q nosuch":                        false,
+		"# PBS -q nosuch":                       false,
+	} {
+		job := &batch.Job{
+			Name: liveName("directives"), Dir: t.TempDir(), Script: []byte("#!/bin/sh\n" + script + "\nexit 0\n"), Environ: os.Environ(),
+			WalltimeSeconds: 90, Settings: &batch.Settings{}, Cluster: slurmtest.Cluster,
+		}
+		_, err := s.Estimate(t.Context(), job)
+		if got := err != nil && strings.Contains(err.Error(), "Invalid partition name specified"); got != read || err != nil && !got {
+			t.Errorf("%q: sbatch read the partition: %v, want %v (%v)", script, got, read, err)
+		}
+	}
+	if left := slurmtest.Jobs(t); left != "" {
+		t.Errorf("Estimate submitted %s", left)
+	}
+}
+
+// TestLiveExclusive checks that sbatch, of make test-slurm's 23.11, won't
+// take --oversubscribe beside --exclusive, whichever gives which, the
+// member's exclusive on the command line, as Meridian gives it, or the
+// script's own lines, as a platform's script gives an environment's
+// directives after its parameters' options; and takes each alone, and
+// --exclusive=oversubscribe after the platform's --exclusive, both lines
+// of the script, as an environment whose exclusive is true gives it there,
+// whose job is OverSubscribe=YES. SettingsFromParams so refuses an
+// environment's --oversubscribe beside its exclusive, and where it isn't
+// exclusive, gives the member's oversubscribe, which sbatch takes, and
+// gives the job as the platform's script would: OverSubscribe=YES. sbatch
+// refuses the pair from 23.11 (_validate_share_options, of 23.11 and
+// 24.11): on 21.08 to 23.02, where the last of them wins, the platform's
+// job runs oversubscribed, and Meridian, which refuses the pair on every
+// release, refuses it, a divergence the design says.
+func TestLiveExclusive(t *testing.T) {
+	slurmtest.Required(t)
+	slurmtest.CancelJobs(t)
+	s := &Scheduler{}
+	for _, tc := range []struct {
+		script    string
+		exclusive bool
+		refused   bool
+	}{
+		{"#SBATCH -s", true, true},
+		{"#SBATCH --exclusive\n#SBATCH --oversubscribe", false, true},
+		{"#SBATCH -s\n#SBATCH --exclusive=user", false, true},
+		{"#SBATCH -s", false, false},
+		{"#SBATCH --exclusive\n#SBATCH --exclusive=oversubscribe", false, false},
+	} {
+		job := &batch.Job{
+			Name: liveName("exclusive"), Dir: t.TempDir(), Script: []byte("#!/bin/sh\n" + tc.script + "\nexit 0\n"), Environ: os.Environ(),
+			WalltimeSeconds: 90, Settings: &batch.Settings{Partition: "debug", Exclusive: tc.exclusive}, Cluster: slurmtest.Cluster,
+		}
+		_, err := s.Estimate(t.Context(), job)
+		if got := err != nil && strings.Contains(err.Error(), "mutually exclusive"); got != tc.refused || err != nil && !got {
+			t.Errorf("%q, exclusive %v: refused %v, want %v (%v)", tc.script, tc.exclusive, got, tc.refused, err)
+		}
+	}
+	if left := slurmtest.Jobs(t); left != "" {
+		t.Errorf("Estimate submitted %s", left)
+	}
+
+	// The platform's own job of an environment whose exclusive is true, of
+	// --exclusive=oversubscribe, the last --exclusive winning.
+	platform := t.TempDir()
+	pid, err := s.Submit(t.Context(), &batch.Job{
+		Name: liveName("oversubscribe"), Dir: platform, Script: []byte("#!/bin/sh\n#SBATCH --exclusive\n#SBATCH --exclusive=oversubscribe\n" + waitRelease), Environ: os.Environ(),
+		WalltimeSeconds: 120, Settings: &batch.Settings{Partition: "debug"}, Cluster: slurmtest.Cluster,
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Cancel(context.WithoutCancel(t.Context()), pid) })
+	if job := slurmtest.Scontrol(t, "show", "job", pid); !slices.Contains(strings.Fields(job), "OverSubscribe=YES") {
+		t.Errorf("the platform's job of --exclusive=oversubscribe is %s", job)
+	}
+	release(t, platform)
+
+	// The job Meridian submits of an environment that isn't exclusive, whose
+	// directives give -s.
+	raw, err := SettingsFromParams("env", "debug", plan.DataOf(map[string]any{"exclusive": false, "walltime": "2", "schedulerDirectives": "#SBATCH -s"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := s.Settings("env", raw)
+	if err != nil || !settings.Oversubscribe || settings.Exclusive {
+		t.Fatalf("the environment's settings are %+v, %v", settings, err)
+	}
+	dir := t.TempDir()
+	id, err := s.Submit(t.Context(), &batch.Job{
+		Name: liveName("oversubscribe"), Dir: dir, Script: []byte("#!/bin/sh\n" + waitRelease), Environ: os.Environ(),
+		WalltimeSeconds: settings.WalltimeSeconds, Settings: settings, Cluster: slurmtest.Cluster,
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Cancel(context.WithoutCancel(t.Context()), id) })
+	if job := slurmtest.Scontrol(t, "show", "job", id); !slices.Contains(strings.Fields(job), "OverSubscribe=YES") {
+		t.Errorf("the job is %s", job)
+	}
+	release(t, dir)
 }
 
 // TestLiveEstimate checks what Estimate reads of sbatch --test-only on

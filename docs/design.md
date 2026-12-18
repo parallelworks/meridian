@@ -4100,10 +4100,20 @@ older ways to say where a job runs, and each becomes an inline group with
 one member:
 
 - **`runs-on: { environment: … }`** names a platform's scheduler
-  environment by cluster and name, with its scheduling parameters, or takes
-  it from a `compute-target` input. Only a platform's Groups resolver
-  knows its environments, so elsewhere a workflow that uses one fails to
-  compile, naming the key.
+  environment by cluster and name, with its scheduling parameters
+  (`params:`), or takes it from a `compute-target` input. Only a
+  platform's Groups resolver knows its environments, so elsewhere a
+  workflow that uses one fails to compile, naming the key
+  (`environment_unknown`). The platform looks the environment up, merges
+  the run's parameters over the environment's defaults, a null overriding
+  none, checks them against the environment's schema, and returns a group
+  of one member of its cluster's scheduler, whose longest walltime and
+  margin are the environment's policy. A Slurm environment's member's
+  settings are what `slurm.SettingsFromParams` makes of its partition and
+  those parameters, so that the platform and Meridian read them alike
+  ([The `slurm` and `pbs` backends](#the-slurm-and-pbs-backends)); a PBS
+  environment's aren't built, as `pbs` isn't. What is wrong with the
+  parameters fails the run as it is created.
 - **`ssh:`** names a host ([`ssh:` is deprecated](#ssh-is-deprecated)).
 
 ### Placement
@@ -5539,7 +5549,16 @@ alias's, in the user's `ssh_config`.
 
 **Its settings** name each as Slurm's own option does: `partition`, or
 the cluster's default; `account`, `qos` and `reservation`; `nodes`, how
-many a job asks for; `exclusive`, for whole nodes; `gpu-type`, the type
+many a job asks for; `exclusive`, for whole nodes; `oversubscribe`, to
+share a node's CPUs with other jobs where the partition lets it, so that
+the CPUs a job's `resources:` declare may be cores other jobs share too,
+never beside `exclusive`, which `sbatch` won't take `--oversubscribe`
+beside from 23.11, and Meridian on any release
+(`member_setting_invalid`); `cpus-per-task`, the
+CPUs of each of a job's tasks (`--cpus-per-task`), which a job that
+declares its `cpu` would set too, and so doesn't run on the member
+(`scheduler_setting_conflict`), as a job doesn't beside a
+directive that sets its CPUs; `gpu-type`, the type
 of GPU a job's `gpu` resource asks for; `walltime`, a time to ask for
 whatever a job's `timeout:`, written as a `timeout:` is; and `relay`, where
 its workers reach Meridian on the login node: `network`, a private
@@ -5576,7 +5595,10 @@ environment, as `--export`, which, of any value but `ALL`, copies a
 token into it; a container, or a security context; `--extra`, which 21.08 and 22.05 read as
 `--extra-node-info`; and what a setting sets, as `--partition`,
 `--nodes` and `--exclusive`, or `--oversubscribe`, `--core-spec` and
-`--thread-spec`, which make a job exclusive. One that sets a job's
+`--thread-spec`, which make a job exclusive, and, beside
+`cpus-per-task`, `--cpus-per-task`, and `--cpus-per-gpu` and a
+`--tres-per-task` of `cpu`, which `sbatch` won't take beside it, the
+latter from 24.11. One that sets a job's
 tasks, the CPUs of a task, or its memory or GPUs, as `--mem=64G`, serves
 the jobs that don't declare it in their `resources:`, and leaves the
 member out for one that does (`scheduler_directive_conflict`); one that
@@ -5585,6 +5607,108 @@ can only give a job more CPUs, as `--hint=nomultithread`, passes.
 member's `nodes` doesn't say. Users' `sbatch` defaults aren't taken:
 Slurm's commands run without `SBATCH_` variables, so a site that relies
 on `SBATCH_ACCOUNT` names the account in `groups.yaml`.
+
+**A platform's scheduler environment** of Slurm, which a format 1
+`runs-on: environment:` names ([Naming a group](#naming-a-group)), is a
+member whose settings `slurm.SettingsFromParams` makes, as the platform
+resolves the environment, of its partition and the run's parameters,
+merged over the environment's defaults, so that the two read them alike:
+`numNodes`, 1 by default, is `nodes`; `ntasks`, 1 by default, is a
+directive, `--ntasks`, the member's first, given whatever it is, as the
+platform's own script gives it, so that, as there, `sbatch` gives a job
+of fewer tasks than nodes only as many nodes as it has tasks;
+`cpusPerTask` is `cpus-per-task`; `walltime`, as Slurm's `--time` takes
+it, a number being minutes, is `walltime`; `account` and `qos` are
+theirs; `exclusive`, true by default, is `exclusive`; and
+`schedulerDirectives`, text of at most 4 KiB (`member_setting_invalid`,
+of reason `long`), each line of which starts with `#`, gives a directive
+of each `#SBATCH` or `#SLURM` line's arguments, as `sbatch` reads a
+script's in every release from 21.08 to 24.11: `#SLURM` as `#SBATCH`;
+split on whitespace; a backslash taking the byte after it as it is, and
+a quote, `"` or `'`, grouping what is up to the next of it, which are
+removed, so that `--constraint="a100|h100"` is `--constraint=a100|h100`;
+and an unquoted, unescaped `#` ending the line, even within an argument;
+the other lines being comments. A line a directive can't carry is
+`scheduler_directive_refused`, naming the line, of a reason for each
+cause: `indented`, an `#SBATCH` or `#SLURM` after whitespace, which
+`sbatch` reads as a comment, and the platform's script may give without
+it; `command`, a line that isn't a comment, which the platform's script
+would run; `quote` and `space`, an argument that holds a quote or a
+backslash, or whitespace, as `sbatch` reads it, which a directive, split
+on spaces, can't carry; `control`, a control character; `long`, a line
+longer than a directive's 1 KiB; `syntax`, a quote that isn't ended, or
+an argument that starts with `:`, which `sbatch` refuses; and `hetjob`,
+a `hetjob` or `packjob`, which starts another component of a
+heterogeneous job; and `pbs`, a `#PBS` or `#BSUB` line, as at its first
+byte, which `sbatch` reads as its own options in every release from
+21.08 to 24.11 (`xlate_batch_script`), after the `#SBATCH` ones, so that
+they win, as `#PBS -q` as the partition, and which Meridian, giving
+`sbatch` no script of the environment's, doesn't give it: such a line,
+or one after whitespace (`indented`), is refused, rather than dropped,
+but where a line gives `--ignore-pbs`, which keeps `sbatch` from reading
+them, and they are comments. More directives than a member gives is
+`member_setting_invalid`, of reason `many`. A line ended by `\r\n`, as a
+web form gives text, is read as one ended by `\n`, the `\r` being
+whitespace, though `sbatch` refuses a script of DOS line breaks: this is
+deliberate, as the platform's script writes the lines anew. A job whose `resources:` declare `cpu`
+doesn't run on such a member, whose environment sets its tasks
+(`scheduler_directive_conflict`). A count is a whole number, or text of
+one, as `2` or `2.0`; a boolean is read as format 1 reads one elsewhere,
+as `strconv.ParseBool` reads text, a number being true but for 0; and a
+null leaves a parameter out, as blank text does of `cpusPerTask`,
+`account` and `qos`, though not of `numNodes`, `ntasks`, `walltime` or
+`exclusive`, which is refused.
+
+**The environment's directives win over its parameters**, as the
+platform's own script gives them after the options of its parameters, and
+`sbatch` takes the last of an option it is given more than once. Each
+option of a directive is read as a member's directive is, a start
+of its name, a short form, and a value after `=` or as the next argument
+among it, and one that sets what a parameter or a setting does sets it
+in their place, the last of several winning: `--ntasks` is the
+`--ntasks` directive; `--cpus-per-task` is `cpus-per-task`, beside which
+Meridian's own rules hold, a job that declares its `cpu` refused and
+`--cpus-per-gpu` too; `--time`, of Slurm's forms, is `walltime`, to which
+`walltime_exceeds_member` and the default timeout hold; `--nodes` is
+`nodes`; `--account`, `--qos`, `--reservation` and `--partition` are
+theirs, the environment's partition among them; `--exclusive`, of no
+value or of `exclusive`, is `exclusive`; and `--oversubscribe`, and
+`--exclusive=oversubscribe`, are `oversubscribe`, which gives the job
+`OverSubscribe=YES`, as the platform's script does. A directive's count
+is read as `sbatch` reads it, not as a parameter's: `--ntasks` and
+`--cpus-per-task` as `parse_int` reads them, digits, after a `+` or not,
+and nothing after them, and `--nodes` as `str_to_nodes` reads it, of a
+`k` or an `m` too, which multiply it by 1024 and 1048576; so `-N 2.0`,
+which `sbatch` refuses, is refused, though a parameter's `2.0` is 2. A
+value of one that
+the setting can't hold, as a range of nodes, a time of no limit,
+`--exclusive=user`, or a list of partitions, is
+`scheduler_directive_refused`, of reason `value`, rather than left out.
+`sbatch`, from 23.11, won't take `--oversubscribe` beside an
+`--exclusive` of any value, whichever comes last, and the platform's
+script gives one where the environment's `exclusive` is true, its
+default: such an environment's `--oversubscribe`, beside its `exclusive`
+or a directive's `--exclusive`, is `scheduler_directive_refused`, of
+reason `oversubscribe`, as the platform's own job is refused there,
+rather than a job submitted that `sbatch` would refuse. Meridian refuses
+it on every release, though `sbatch` of 21.08, 22.05 and 23.02 takes the
+last of the two: there, the platform's job runs oversubscribed, and
+Meridian refuses it, a divergence kept so that one rule holds whatever
+the release. Every
+other option is a directive, as a `groups.yaml` member's, refused where
+one would be, as `--output`, `--chdir`, `--job-name`, `--array`,
+`--dependency`, `--export`, `--wrap`, `--hold`, `--time-min`,
+`--core-spec` and `--thread-spec`; a line some of whose options were
+taken gives the rest in their long forms. `groups.yaml`'s `directives`
+fold nothing: a member there names its settings itself, `exclusive` and
+`oversubscribe` among them, and `--oversubscribe` stays refused there.
+A parameter it doesn't take, so that a platform whose environments gain
+one learns of it, and a value it can't use, are `member_setting_invalid`,
+of the parameter; a directive the backend refuses is
+`scheduler_directive_refused`: the environment can't be used, rather
+than a parameter of it dropped or read otherwise than the platform reads
+it. A PBS environment's settings have no such function, as `pbs` has no
+backend yet.
 
 **Slurm's commands** are found on the `PATH`, and checked as the worker's
 binary is (`scheduler_command_missing`, `scheduler_command_unsafe`). Each
@@ -5786,7 +5910,13 @@ cluster's is of cores or sockets, as Slurm only then takes it, and its
 GPUs of the
 member's `gpu-type`, or of any where it names none, but for what the
 partition allows a job of a node (`MaxCPUsPerNode`, `MaxMemPerNode`,
-`MaxMemPerCPU`). A job no node holds is `resources_exceed_member`, of
+`MaxMemPerCPU`). A member's `cpus-per-task` asks a node for its CPUs as
+many times as the node runs tasks, as Slurm sizes a node's least CPUs:
+its directives' `--ntasks-per-node`, though their `--ntasks` is fewer,
+as Slurm asks a node for all of them, but one for a job of one task, or
+one that overcommits; or else their `--ntasks` over its `nodes`, rounded
+up; or else one. A job no node holds is
+`resources_exceed_member`, of
 what no node has enough of, with the most any has, or else of the first
 of its CPUs, memory and GPUs that a node holding all the rest has any
 of, with the most such a node has. A partition whose nodes can't be read,
@@ -5873,8 +6003,11 @@ the job is placed, and the digest is what the attempt records and runs.
 
 `resources:` says what a job needs: CPUs, memory and GPUs. A job fits a
 member that offers at least that. On Slurm and PBS, resources become
-scheduler options. Scheduler parameters of a `runs-on:`'s own, as a
-platform's environment gives, aren't built yet.
+scheduler options. A format 1 `runs-on:`'s own scheduling parameters, as
+a platform's scheduler environment gives them, are the settings of the
+member the platform makes of the environment ([Naming a
+group](#naming-a-group)), whose time limit, its `walltime`, is the
+member's fixed `walltime`, below.
 
 A job's time limit is its `timeout:`. There is no separate walltime:
 
@@ -5927,9 +6060,24 @@ A job's time limit is its `timeout:`. There is no separate walltime:
   a job asks for whatever its timeout, so that a job whose time and margin
   exceed it goes to another member. A member that allows more than its
   partition does is refused (`member_setting_invalid`).
-- **A format 1 job that sets its time limit through `runs-on:`** keeps it.
-  The compiler warns when that limit is shorter than the job's `timeout:`
-  and the margin.
+- **A format 1 job that sets its time limit through `runs-on:`**, a
+  scheduler environment's `walltime`, or its directives' `--time`, which
+  wins over it, keeps it: it is the fixed `walltime`
+  of the member the platform makes of the environment, which the job asks
+  for whatever its `timeout:`. A job whose `timeout:` and the member's
+  margin exceed it is `walltime_exceeds_member` as it is placed, as of any
+  member, rather than given less time than it says it needs: the platform
+  refuses such a run too, and adjusts neither. A job without a `timeout:`
+  is placed, and estimated, as if its timeout were the walltime less the
+  margin, but no timeout stops it: the worker stops it at its deadline,
+  half the margin before its allocation ends
+  ([`meridian batch`](#the-slurm-and-pbs-backends)), as it does every
+  member's job. On the platform, which gives such a job the walltime less
+  the margin as its timeout, it is stopped half the margin sooner: here it
+  runs half the margin longer, and its cleanups get half the margin, the
+  rest of it. The compiler doesn't warn of it: a
+  `timeout:` can be an expression, known only as the job is ready, and
+  the platform refuses such a run as it is submitted.
 
 ## Security
 

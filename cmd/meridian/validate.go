@@ -157,12 +157,20 @@ func compileWorkflow(ctx context.Context, c *cli, inputs *inputOptions, path str
 	}
 	w.created, w.diags, err = compile.Create(ctx, name, data, submitted, compile.Options{
 		Source: plan.Source{Location: workflowLocation(path)},
-		Inputs: cfg, Variables: cfg, Groups: cfg, Sources: sources, Sessions: local.SessionNames{User: local.UserLogin()},
+		Inputs: cfg, Variables: cfg, Groups: c.groupsOf(cfg), Sources: sources, Sessions: local.SessionNames{User: local.UserLogin()},
 	})
 	if err != nil {
 		return nil, err
 	}
 	return w, nil
+}
+
+// groupsOf returns the execution groups of cfg, as c.groups changes them.
+func (c *cli) groupsOf(cfg *local.Config) compile.Groups {
+	if c.groups != nil {
+		return c.groups(cfg)
+	}
+	return cfg
 }
 
 // cacheSources is the local Sources, whose copies of repositories are in

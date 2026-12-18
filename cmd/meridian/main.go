@@ -123,6 +123,10 @@ type cli struct {
 	// check out, which those pinned.
 	sources compile.Sources
 	trees   coordinator.Trees
+	// groups gives the execution groups in place of the config's, which
+	// it is given, as a test has a platform's scheduler environments
+	// answered; nil for the config's, which answers none.
+	groups func(compile.Groups) compile.Groups
 }
 
 // getenv reads an environment variable, or "" if it isn't set.

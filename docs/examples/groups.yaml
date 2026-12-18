@@ -35,6 +35,14 @@
 #                as sbatch's --account, --qos and --reservation.
 #   nodes        how many nodes a job asks for.
 #   exclusive    true asks for whole nodes.
+#   oversubscribe
+#                true shares a node's CPUs with other jobs, where the
+#                partition lets it; never beside exclusive.
+#   cpus-per-task
+#                the CPUs of each of a job's tasks, as sbatch's
+#                --cpus-per-task: a job whose resources: ask for cpu doesn't
+#                run on the member, and a directive that sets them too, as
+#                -c 4 or --cpus-per-gpu, is refused.
 #   gpu-type     the type of GPU a job's resources: gpu asks for.
 #   walltime     a fixed time to ask for, as 4h, whatever a job's timeout:.
 #   relay        where its jobs reach Meridian on the login node: network, a
@@ -89,6 +97,19 @@ hpc:
       backend: local
       isolation: host
       resources: {cpu: 2, memory: 4Gi}
+
+# Jobs that start their own tasks, and declare no cpu, get 8 CPUs a
+# task here; a job whose resources: ask for cpu doesn't run on the member
+# (scheduler_setting_conflict), so it has a group of its own.
+hpc-tasks:
+  members:
+    - name: tasks
+      backend: slurm
+      isolation: host
+      settings:
+        partition: compute
+        account: proj42
+        cpus-per-task: 8
 
 # A cluster whose login node Meridian reaches over SSH, from a laptop or a
 # workstation: hpc-login is an alias in your ssh_config.

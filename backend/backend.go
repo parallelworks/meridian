@@ -372,9 +372,6 @@ type PlaceRequest struct {
 	// same on each host as where the run started. Both are "" for a root,
 	// and a member that takes RunDir as it is ignores them.
 	Root, Path string
-	// SchedulerParams are the scheduler's parameters a format 1 runs-on:
-	// gives, as JSON, or nothing.
-	SchedulerParams jsontext.Value
 	// TraceParent is the W3C traceparent of the attempt's span, which the
 	// worker continues, or "".
 	TraceParent string

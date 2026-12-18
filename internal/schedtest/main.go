@@ -188,7 +188,7 @@ func (s *State) sbatch(state string, args []string, script []byte, out, errOut i
 			j.Nodes, _ = strconv.Atoi(value)
 		case "--ntasks":
 			ntasks, _ = strconv.Atoi(value)
-		case "--no-requeue", "--account", "--qos", "--reservation", "--exclusive",
+		case "--no-requeue", "--account", "--qos", "--reservation", "--exclusive", "--oversubscribe",
 			"--ntasks-per-node", "--cpus-per-task", "--mem", "--gres",
 			// Options a member's directives give, which the job's Argv
 			// keeps.
