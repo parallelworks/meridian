@@ -620,9 +620,11 @@ func (f *folding) fold(a sbatchArg, d string) (folded, ok bool) {
 	none := func(string, string) error { return errValue }
 	switch a.name {
 	case "ntasks":
-		*f.ntasks, err = paramCount(value, a.name, none)
-	case "cpus-per-task", "nodes":
-		f.settings[a.name], err = paramCount(value, a.name, none)
+		*f.ntasks, err = sbatchInt(value)
+	case "cpus-per-task":
+		f.settings[a.name], err = sbatchInt(value)
+	case "nodes":
+		f.settings[a.name], err = sbatchNodes(value)
 	case "time":
 		f.settings["walltime"], err = paramWalltime(value, none)
 	case "account", "qos", "reservation", "partition":
@@ -647,6 +649,58 @@ func (f *folding) fold(a sbatchArg, d string) (folded, ok bool) {
 		return false, true
 	}
 	return true, err == nil
+}
+
+// sbatchIntPattern is a whole number as strtol reads one, in base 10, to
+// its end: digits, after a + or not.
+var sbatchIntPattern = regexp.MustCompile(`^\+?[0-9]+$`)
+
+// sbatchInt reads a count as sbatch's parse_int reads --ntasks and
+// --cpus-per-task, alike from 21.08 to 24.11 (src/common/proc_args.c):
+// strtol's whole number, and nothing after it, greater than 0 and less
+// than INT_MAX. A parameter's count is read otherwise, as format 1 reads
+// one (paramCount), as 2.0; but a directive's is sbatch's, which refuses
+// it.
+func sbatchInt(v string) (int, error) {
+	if !sbatchIntPattern.MatchString(v) {
+		return 0, errValue
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n <= 0 || n >= math.MaxInt32 {
+		return 0, errValue
+	}
+	return int(n), nil
+}
+
+// sbatchNodesPattern is a count of nodes as sbatch's str_to_nodes reads
+// one: strtol's whole number, then a k or K, which multiplies it by 1024,
+// and an m or M, which multiplies it by 1048576, or neither.
+var sbatchNodesPattern = regexp.MustCompile(`^(\+?[0-9]+)([kK]?)([mM]?)$`)
+
+// sbatchNodes reads a count of nodes as sbatch's verify_node_count reads
+// --nodes, from 21.08 to 24.11 (src/common/proc_args.c), as one count, of
+// at least 1, which the member's nodes can hold, and no more than
+// INT_MAX: neither a range, as 2-4, nor 24.11's list, as 2,4, nor 0, which
+// sbatch takes, but the setting can't hold.
+func sbatchNodes(v string) (int, error) {
+	m := sbatchNodesPattern.FindStringSubmatch(v)
+	if m == nil {
+		return 0, errValue
+	}
+	n, err := strconv.ParseInt(m[1], 10, 64)
+	if err != nil {
+		return 0, errValue
+	}
+	if m[2] != "" {
+		n *= 1 << 10
+	}
+	if m[3] != "" {
+		n *= 1 << 20
+	}
+	if n < 1 || n > math.MaxInt32 {
+		return 0, errValue
+	}
+	return int(n), nil
 }
 
 // errValue is a folded option's value that its setting can't hold.

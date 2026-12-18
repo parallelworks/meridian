@@ -5674,7 +5674,13 @@ Meridian's own rules hold, a job that declares its `cpu` refused and
 theirs, the environment's partition among them; `--exclusive`, of no
 value or of `exclusive`, is `exclusive`; and `--oversubscribe`, and
 `--exclusive=oversubscribe`, are `oversubscribe`, which gives the job
-`OverSubscribe=YES`, as the platform's script does. A value of one that
+`OverSubscribe=YES`, as the platform's script does. A directive's count
+is read as `sbatch` reads it, not as a parameter's: `--ntasks` and
+`--cpus-per-task` as `parse_int` reads them, digits, after a `+` or not,
+and nothing after them, and `--nodes` as `str_to_nodes` reads it, of a
+`k` or an `m` too, which multiply it by 1024 and 1048576; so `-N 2.0`,
+which `sbatch` refuses, is refused, though a parameter's `2.0` is 2. A
+value of one that
 the setting can't hold, as a range of nodes, a time of no limit,
 `--exclusive=user`, or a list of partitions, is
 `scheduler_directive_refused`, of reason `value`, rather than left out.
