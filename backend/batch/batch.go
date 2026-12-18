@@ -726,12 +726,13 @@ func (d *Driver) probe(ctx context.Context, m *backend.Member, demand backend.De
 	if prob != nil {
 		return backend.Fit{Problem: prob}, nil //nolint:nilerr // what is wrong with the member is the Fit's, not the call's
 	}
-	prob, err = d.offers(ctx, m, s, p, demand.Resources)
-	if err != nil {
-		return fitOf(err)
-	}
+	// A conflict first: of a job that declares what the member sets, the
+	// member's own ask, as its cpus-per-task, isn't the job's.
+	prob = conflict(m, s, demand.Resources)
 	if prob == nil {
-		prob = conflict(m, s, demand.Resources)
+		if prob, err = d.offers(ctx, m, s, p, demand.Resources); err != nil {
+			return fitOf(err)
+		}
 	}
 	if prob != nil {
 		fit.Problem = prob

@@ -446,6 +446,15 @@ func TestSlurmCPUsPerTask(t *testing.T) {
 		t.Errorf("sbatch's arguments are %q", got[1])
 	}
 
+	// A job that declares cpu, on a member whose cpus-per-task no node
+	// holds, conflicts with it, rather than asking what it doesn't.
+	m.Settings = jsontext.Value(`{"partition":"debug","cpus-per-task":64}`)
+	if fit, err := d.Probe(t.Context(), m, backend.Demand{Resources: cpu}); err != nil || fit.Problem == nil {
+		t.Errorf("a job of cpu on a member of 64 CPUs a task: %+v, %v", fit, err)
+	} else {
+		kindtest.Want(t, fit.Problem, problems.SchedulerSettingConflict)
+	}
+
 	// A node holds cpus-per-task times the tasks it runs, of a job that
 	// declares nothing: one, or --ntasks-per-node, or --ntasks over the
 	// nodes, rounded up.

@@ -2408,7 +2408,7 @@
     ]
   },
   "resources_exceed_member": {
-    "why": "A member offers the resources it declares in groups.yaml or, for one of the local backend that declares none, the host's CPUs and memory, and no GPU unless it declares some. A job whose resources: asks for more than that can never run there, so placement leaves the member out, and places the job on another member of its group if one offers enough.",
+    "why": "A member offers the resources it declares in groups.yaml or, for one of the local backend that declares none, the host's CPUs and memory, and no GPU unless it declares some. A job whose resources: asks for more than that can never run there, so placement leaves the member out, and places the job on another member of its group if one offers enough. A slurm member's cpus-per-task counts as CPUs the job asks a node for, as many times as a node of the job runs tasks, as Slurm asks for them, though the job's resources: declare none: a member whose cpus-per-task no node holds is left out so, for every job.",
     "fix": [
       "Ask for less in the job's resources:, declare what the member offers in groups.yaml, or run the job in a group with a member that offers enough."
     ]

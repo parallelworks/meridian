@@ -2797,7 +2797,7 @@
   },
   "resources_exceed_member": {
     "title": "El trabajo pide más de lo que ofrece su miembro",
-    "why": "Un miembro ofrece los recursos que declara en groups.yaml o, para uno del backend local que no declara ninguno, las CPU y la memoria del host, y ninguna GPU salvo que declare alguna. Un trabajo cuyo resources: pide más que eso nunca puede ejecutarse allí, así que la asignación deja fuera al miembro y asigna el trabajo a otro miembro de su grupo, si alguno ofrece suficiente.",
+    "why": "Un miembro ofrece los recursos que declara en groups.yaml o, para uno del backend local que no declara ninguno, las CPU y la memoria del host, y ninguna GPU salvo que declare alguna. Un trabajo cuyo resources: pide más que eso nunca puede ejecutarse allí, así que la asignación deja fuera al miembro y asigna el trabajo a otro miembro de su grupo, si alguno ofrece suficiente. El cpus-per-task de un miembro slurm cuenta como CPU que el trabajo pide a un nodo, tantas veces como tareas ejecuta un nodo del trabajo, como las pide Slurm, aunque el resources: del trabajo no declare ninguna: un miembro cuyo cpus-per-task no cabe en ningún nodo queda fuera así, para todo trabajo.",
     "fix": [
       "Pide menos en el resources: del trabajo, declara lo que ofrece el miembro en groups.yaml, o ejecuta el trabajo en un grupo con un miembro que ofrezca suficiente."
     ]
