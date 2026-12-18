@@ -304,11 +304,12 @@ func paramWalltime(v any, invalid func(key, reason string) error) (int64, error)
 
 // A directiveLine is a #SBATCH or #SLURM line of an environment's
 // schedulerDirectives: its arguments as sbatch reads them, joined by
-// spaces, text, and read as getopt_long reads them, args; and the line as
-// it is written, after its magic word, said, which its problems name.
+// spaces, text, and read as getopt_long reads them, args; the line as it
+// is written, after its magic word, said, which its problems name; and
+// the magic word.
 type directiveLine struct {
-	text, said string
-	args       []sbatchArg
+	text, said, magic string
+	args              []sbatchArg
 }
 
 // The magic words that start a line of sbatch's options in a script, in
@@ -318,15 +319,20 @@ var magicWords = []string{"#SBATCH", "#SLURM"}
 
 // schedulerDirectives reads an environment's schedulerDirectives, v, as
 // sbatch reads a script's lines (_opt_batch_script and get_argument, of
-// src/sbatch/opt.c, alike in every release from 21.08 to 24.11), as the
-// platform's script gives them: text of at most maxSchedulerDirectives
-// bytes, each line of which that isn't empty, or whitespace, starts with
-// #. A line that starts with #SBATCH or #SLURM, at its first byte, holds
-// arguments: split on whitespace, C's isspace's; a backslash taking the
-// byte after it as it is, and a quote, " or ', grouping what is up to the
-// next of it; an unquoted, unescaped # ending the line, even within an
-// argument; and an argument that is none, as "" or a # alone, ending it
-// too. Every other line that starts with # is a comment.
+// src/sbatch/opt.c, alike in every release from 21.08 to 24.11 but for a
+// backslash before a space, below), as the platform's script gives them:
+// text of at most maxSchedulerDirectives bytes, each line of which that
+// isn't empty, or whitespace, starts with #. A line that starts with
+// #SBATCH or #SLURM, at its first byte, holds arguments: split on
+// whitespace, C's isspace's; a backslash taking the byte after it as it
+// is, and a quote, " or ', grouping what is up to the next of it; an
+// unquoted, unescaped # ending the line, even within an argument; and an
+// argument that is none, as "" or a # alone, ending it too. A backslash
+// before a space is read as 24.11 reads it, a space within the argument,
+// where 21.08 to 23.11 end the argument at the backslash, and read what
+// is after the space as another: either way a line that holds it is
+// refused, of reason space, or as a directive of an argument that isn't
+// an option. Every other line that starts with # is a comment.
 //
 // What sbatch would read, a member's directive can't always carry: a line
 // is scheduler_directive_refused, naming it, of a reason for each cause:
@@ -418,7 +424,7 @@ func schedulerDirectives(member string, v any, invalid func(key, reason string) 
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, directiveLine{text: strings.Join(args, " "), said: said, args: opts})
+		out = append(out, directiveLine{text: strings.Join(args, " "), said: said, magic: magic, args: opts})
 	}
 	ignored := slices.ContainsFunc(out, func(l directiveLine) bool {
 		return slices.ContainsFunc(l.args, func(a sbatchArg) bool { return a.name == "ignore-pbs" })
@@ -462,8 +468,10 @@ func firstWord(line string) string {
 }
 
 // scriptArgs returns the arguments of a script's line, after its magic
-// word, as sbatch's get_argument reads them, one at a time, until one is
-// none; or, of what a member's directive can't carry, why, and the
+// word, as sbatch's get_argument, of 24.11, reads them, one at a time,
+// until one is none (a backslash before a space keeps the space, where
+// 21.08 to 23.11 end the argument there, which schedulerDirectives
+// refuses either way); or, of what a member's directive can't carry, why, and the
 // argument, or the character, it is for (schedulerDirectives).
 func scriptArgs(line string) (args []string, reason, option string) {
 	i := 0
@@ -575,9 +583,11 @@ func foldDirectives(member string, lines []directiveLine, settings map[string]an
 		case len(kept) == len(line.args):
 			out = append(out, line.text)
 		case len(kept) > 0:
+			// In their long forms, the options left can be longer than
+			// the line.
 			d := strings.Join(kept, " ")
 			if !validDirective(d) {
-				return nil, invalid("schedulerDirectives", "value")
+				return nil, refuseDirective(member, line.said, line.magic, refusedLong)
 			}
 			out = append(out, d)
 		}
