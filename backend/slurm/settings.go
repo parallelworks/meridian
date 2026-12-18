@@ -126,10 +126,12 @@ func (*Scheduler) Settings(member string, raw jsontext.Value) (*batch.Settings, 
 // 24.11): --ntasks-per-node, or --tasks-per-node, its other name, though
 // --ntasks is fewer, as Slurm asks a node for all of them (TestLiveCPUsPerTask);
 // but one, where the job has one task, or overcommits, of which Slurm
-// asks a node for one task's CPUs; or else --ntasks over the nodes,
-// rounded up, as some node runs at least as many as the others share,
-// and one where there are fewer tasks than nodes, which sbatch then gives
-// the job only as many of as it has tasks; or else 0, for one.
+// asks a node for one task's CPUs; or else, where the member sets its
+// nodes, --ntasks over them, rounded up, as some node runs at least as
+// many as the others share, and one where there are fewer tasks than
+// nodes, which sbatch then gives the job only as many of as it has tasks;
+// or else 0, for one, as of --ntasks without nodes, which slurmctld can
+// spread over as many nodes as it takes, asking each for one task's CPUs.
 func tasksPerNode(s *batch.Settings) int {
 	perNode, ntasks, overcommit := 0, 0, false
 	for _, d := range s.Directives {
@@ -157,8 +159,10 @@ func tasksPerNode(s *batch.Settings) int {
 	case perNode > 0 || ntasks == 0:
 		return perNode
 	}
-	nodes := max(s.Nodes, 1)
-	return (ntasks + nodes - 1) / nodes
+	if s.Nodes == 0 {
+		return 0
+	}
+	return (ntasks + s.Nodes - 1) / s.Nodes
 }
 
 // setsCPUsPerTask returns scheduler_directive_refused, of reason

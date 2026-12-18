@@ -319,28 +319,30 @@ func TestSettingsFromParamsRefuses(t *testing.T) {
 		// Counts sbatch refuses, as parse_int reads --ntasks and
 		// --cpus-per-task, and str_to_nodes --nodes: nothing after the
 		// digits, but --nodes's k or m; never 0, or INT_MAX or more.
-		`{"schedulerDirectives":"#SBATCH -N 2.0"}`:              {"-N 2.0", "--nodes", "value"},
-		`{"schedulerDirectives":"#SBATCH --nodes=2."}`:          {"--nodes=2.", "--nodes", "value"},
-		`{"schedulerDirectives":"#SBATCH -N 2x"}`:               {"-N 2x", "--nodes", "value"},
-		`{"schedulerDirectives":"#SBATCH -N 3000m"}`:            {"-N 3000m", "--nodes", "value"},
-		`{"schedulerDirectives":"#SBATCH -n 2.0"}`:              {"-n 2.0", "--ntasks", "value"},
-		`{"schedulerDirectives":"#SBATCH -n 2k"}`:               {"-n 2k", "--ntasks", "value"},
-		`{"schedulerDirectives":"#SBATCH -n 2147483647"}`:       {"-n 2147483647", "--ntasks", "value"},
-		`{"schedulerDirectives":"#SBATCH -c 2.0"}`:              {"-c 2.0", "--cpus-per-task", "value"},
-		`{"schedulerDirectives":"#SBATCH --cpus-per-task=0x2"}`: {"--cpus-per-task=0x2", "--cpus-per-task", "value"},
-		`{"schedulerDirectives":"#SBATCH -N 2-4"}`:              {"-N 2-4", "--nodes", "value"},
-		`{"schedulerDirectives":"#SBATCH --nodes=0"}`:           {"--nodes=0", "--nodes", "value"},
-		`{"schedulerDirectives":"#SBATCH -n 0"}`:                {"-n 0", "--ntasks", "value"},
-		`{"schedulerDirectives":"#SBATCH --cpus-per-task=x"}`:   {"--cpus-per-task=x", "--cpus-per-task", "value"},
-		`{"schedulerDirectives":"#SBATCH -t UNLIMITED"}`:        {"-t UNLIMITED", "--time", "value"},
-		`{"schedulerDirectives":"#SBATCH -t 0"}`:                {"-t 0", "--time", "value"},
-		`{"schedulerDirectives":"#SBATCH -t 1h"}`:               {"-t 1h", "--time", "value"},
-		`{"schedulerDirectives":"#SBATCH -A a,b"}`:              {"-A a,b", "--account", "value"},
-		`{"schedulerDirectives":"#SBATCH --qos="}`:              {"--qos=", "--qos", "value"},
-		`{"schedulerDirectives":"#SBATCH -p gpu,cpu"}`:          {"-p gpu,cpu", "--partition", "value"},
-		`{"schedulerDirectives":"#SBATCH --reservation=r:1"}`:   {"--reservation=r:1", "--reservation", "value"},
-		`{"schedulerDirectives":"#SBATCH --exclusive=user"}`:    {"--exclusive=user", "--exclusive", "value"},
-		`{"schedulerDirectives":"#SBATCH --exclusive=mcs"}`:     {"--exclusive=mcs", "--exclusive", "value"},
+		`{"schedulerDirectives":"#SBATCH -N 2.0"}`:     {"-N 2.0", "--nodes", "value"},
+		`{"schedulerDirectives":"#SBATCH --nodes=2."}`: {"--nodes=2.", "--nodes", "value"},
+		`{"schedulerDirectives":"#SBATCH -N 2x"}`:      {"-N 2x", "--nodes", "value"},
+		`{"schedulerDirectives":"#SBATCH -N 3000m"}`:   {"-N 3000m", "--nodes", "value"},
+		// 2^54+1 thousand, which a multiplication of int64s would wrap to 1024.
+		`{"schedulerDirectives":"#SBATCH -N 18014398509481985k"}`: {"-N 18014398509481985k", "--nodes", "value"},
+		`{"schedulerDirectives":"#SBATCH -n 2.0"}`:                {"-n 2.0", "--ntasks", "value"},
+		`{"schedulerDirectives":"#SBATCH -n 2k"}`:                 {"-n 2k", "--ntasks", "value"},
+		`{"schedulerDirectives":"#SBATCH -n 2147483647"}`:         {"-n 2147483647", "--ntasks", "value"},
+		`{"schedulerDirectives":"#SBATCH -c 2.0"}`:                {"-c 2.0", "--cpus-per-task", "value"},
+		`{"schedulerDirectives":"#SBATCH --cpus-per-task=0x2"}`:   {"--cpus-per-task=0x2", "--cpus-per-task", "value"},
+		`{"schedulerDirectives":"#SBATCH -N 2-4"}`:                {"-N 2-4", "--nodes", "value"},
+		`{"schedulerDirectives":"#SBATCH --nodes=0"}`:             {"--nodes=0", "--nodes", "value"},
+		`{"schedulerDirectives":"#SBATCH -n 0"}`:                  {"-n 0", "--ntasks", "value"},
+		`{"schedulerDirectives":"#SBATCH --cpus-per-task=x"}`:     {"--cpus-per-task=x", "--cpus-per-task", "value"},
+		`{"schedulerDirectives":"#SBATCH -t UNLIMITED"}`:          {"-t UNLIMITED", "--time", "value"},
+		`{"schedulerDirectives":"#SBATCH -t 0"}`:                  {"-t 0", "--time", "value"},
+		`{"schedulerDirectives":"#SBATCH -t 1h"}`:                 {"-t 1h", "--time", "value"},
+		`{"schedulerDirectives":"#SBATCH -A a,b"}`:                {"-A a,b", "--account", "value"},
+		`{"schedulerDirectives":"#SBATCH --qos="}`:                {"--qos=", "--qos", "value"},
+		`{"schedulerDirectives":"#SBATCH -p gpu,cpu"}`:            {"-p gpu,cpu", "--partition", "value"},
+		`{"schedulerDirectives":"#SBATCH --reservation=r:1"}`:     {"--reservation=r:1", "--reservation", "value"},
+		`{"schedulerDirectives":"#SBATCH --exclusive=user"}`:      {"--exclusive=user", "--exclusive", "value"},
+		`{"schedulerDirectives":"#SBATCH --exclusive=mcs"}`:       {"--exclusive=mcs", "--exclusive", "value"},
 		// The CPUs of a task, of the parameter or of a directive, refuse
 		// --cpus-per-gpu beside them, as groups.yaml's cpus-per-task does.
 		`{"cpusPerTask":2,"schedulerDirectives":"#SBATCH --cpus-per-gpu=4"}`: {"--cpus-per-gpu=4", "--cpus-per-gpu", "cpus-per-task"},
@@ -509,13 +511,15 @@ func TestDirectivesUnfolded(t *testing.T) {
 // --ntasks is fewer, as Slurm 23.11 asks a node for all of them (its
 // MinCPUsNode, which TestLiveCPUsPerTask checks); one, of a job of one
 // task, or one that overcommits; or else --ntasks over the nodes, rounded
-// up; or else none, for one.
+// up, where the member sets its nodes; or else none, for one, as of
+// --ntasks without nodes, which Slurm can spread over more nodes.
 func TestTasksPerNode(t *testing.T) {
 	t.Parallel()
 	for settings, want := range map[string]int{
-		`{}`:                       0,
-		`{"directives":["-C ib"]}`: 0,
-		`{"directives":["-n 4"]}`:  4,
+		`{}`:                                                         0,
+		`{"directives":["-C ib"]}`:                                   0,
+		`{"directives":["-n 4"]}`:                                    0,
+		`{"nodes":1,"directives":["-n 4"]}`:                          4,
 		`{"nodes":2,"directives":["--ntasks=4"]}`:                    2,
 		`{"nodes":2,"directives":["--ntasks=5"]}`:                    3,
 		`{"nodes":4,"directives":["--ntasks=3"]}`:                    1,
