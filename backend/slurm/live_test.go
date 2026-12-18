@@ -268,6 +268,8 @@ func TestLiveAccounting(t *testing.T) {
 // sbatch refuses, shows whether it read one. sbatch refuses a script of
 // DOS line breaks, which SettingsFromParams takes, deliberately, as a
 // platform's form gives text so, and its script writes the lines anew.
+// And sbatch reads a #PBS or #BSUB line as its own options, which
+// SettingsFromParams so refuses, but where --ignore-pbs is given.
 func TestLiveScriptDirectives(t *testing.T) {
 	slurmtest.Required(t)
 	slurmtest.CancelJobs(t)
@@ -302,6 +304,29 @@ func TestLiveScriptDirectives(t *testing.T) {
 	}
 	if _, err := s.Estimate(t.Context(), dos); err == nil || !strings.Contains(err.Error(), "DOS line breaks") {
 		t.Errorf("a script of DOS line breaks: %v", err)
+	}
+	// #PBS and #BSUB lines, which sbatch reads as its own options, -q as
+	// its partition, which wins over the cluster's default, given here as
+	// no --partition on the command line: but where --ignore-pbs is given,
+	// on a line before them or after, and lines that start otherwise, as
+	// after whitespace, in another case, or # PBS, which are comments.
+	for script, read := range map[string]bool{
+		"#PBS -q nosuch":                        true,
+		"#BSUB -q nosuch":                       true,
+		"#PBS -q nosuch\n#SBATCH --ignore-pbs":  false,
+		"#SBATCH --ignore-pbs\n#BSUB -q nosuch": false,
+		"  #PBS -q nosuch":                      false,
+		"#pbs -q nosuch":                        false,
+		"# PBS -q nosuch":                       false,
+	} {
+		job := &batch.Job{
+			Name: liveName("directives"), Dir: t.TempDir(), Script: []byte("#!/bin/sh\n" + script + "\nexit 0\n"), Environ: os.Environ(),
+			WalltimeSeconds: 90, Settings: &batch.Settings{}, Cluster: slurmtest.Cluster,
+		}
+		_, err := s.Estimate(t.Context(), job)
+		if got := err != nil && strings.Contains(err.Error(), "Invalid partition name specified"); got != read || err != nil && !got {
+			t.Errorf("%q: sbatch read the partition: %v, want %v (%v)", script, got, read, err)
+		}
 	}
 	if left := slurmtest.Jobs(t); left != "" {
 		t.Errorf("Estimate submitted %s", left)

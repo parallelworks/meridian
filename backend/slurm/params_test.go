@@ -276,11 +276,19 @@ func TestSettingsFromParamsRefuses(t *testing.T) {
 		`{"schedulerDirectives":"#SBATCH --comment=\"x"}`:        {`--comment="x`, `"`, "syntax"},
 		// Named as written, quotes and all, whatever refuses it: getopt_long,
 		// or a folded setting.
-		`{"schedulerDirectives":"#SBATCH -C \"ib\" extra"}`:                                        {`-C "ib" extra`, "extra", "operand"},
-		`{"schedulerDirectives":"#SBATCH -N '2-4'"}`:                                               {`-N '2-4'`, "--nodes", "value"},
-		`{"schedulerDirectives":"#SBATCH -C :x"}`:                                                  {"-C :x", ":", "syntax"},
-		`{"schedulerDirectives":"#SBATCH -N 1\n#SBATCH hetjob\n#SBATCH -N 2"}`:                     {"hetjob", "hetjob", "hetjob"},
-		`{"schedulerDirectives":"#SBATCH -C ib PackJob"}`:                                          {"-C ib PackJob", "PackJob", "hetjob"},
+		`{"schedulerDirectives":"#SBATCH -C \"ib\" extra"}`:                    {`-C "ib" extra`, "extra", "operand"},
+		`{"schedulerDirectives":"#SBATCH -N '2-4'"}`:                           {`-N '2-4'`, "--nodes", "value"},
+		`{"schedulerDirectives":"#SBATCH -C :x"}`:                              {"-C :x", ":", "syntax"},
+		`{"schedulerDirectives":"#SBATCH -N 1\n#SBATCH hetjob\n#SBATCH -N 2"}`: {"hetjob", "hetjob", "hetjob"},
+		`{"schedulerDirectives":"#SBATCH -C ib PackJob"}`:                      {"-C ib PackJob", "PackJob", "hetjob"},
+		// #PBS and #BSUB lines, which sbatch reads as its own options, the
+		// first of them, after every line is read; after whitespace,
+		// which sbatch reads as a comment, and the platform's script may
+		// give without it, indented.
+		`{"schedulerDirectives":"#PBS -q other"}`:                                                  {"#PBS -q other", "#PBS", "pbs"},
+		`{"schedulerDirectives":"#SBATCH -C ib\n#BSUB -W 60\n#PBS -l walltime=4:00:00"}`:           {"#BSUB -W 60", "#BSUB", "pbs"},
+		`{"schedulerDirectives":"#PBSfoo"}`:                                                        {"#PBSfoo", "#PBS", "pbs"},
+		`{"schedulerDirectives":"#SBATCH -k\n  #PBS -q other"}`:                                    {"#PBS -q other", "#PBS", "indented"},
 		`{"schedulerDirectives":"#SBATCH --comment=` + strings.Repeat("x", maxDirectiveLen) + `"}`: {"--comment=" + strings.Repeat("x", maxDirectiveLen), "#SBATCH", "long"},
 		`{"schedulerDirectives":"#SBATCH -N 2 --output=/tmp/x"}`:                                   {"-N 2 --output=/tmp/x", "--output", "meridian"},
 		`{"schedulerDirectives":"#SBATCH --chdir=/tmp"}`:                                           {"--chdir=/tmp", "--chdir", "meridian"},
@@ -407,6 +415,12 @@ func TestSettingsFromParamsFolds(t *testing.T) {
 		`{"schedulerDirectives":"#SBATCH --exclusive=oversubscribe"}`:                                        with(func(s *envSettings) { s.Exclusive, s.Oversubscribe = false, true }),
 		`{"exclusive":false,"schedulerDirectives":"#SBATCH --exclusive=Oversubscribe"}`:                      with(func(s *envSettings) { s.Exclusive, s.Oversubscribe = false, true }),
 		`{"exclusive":false,"schedulerDirectives":"#SBATCH --exclusive=oversubscribe\n#SBATCH --exclusive"}`: defaults,
+		// #PBS and #BSUB lines are comments where --ignore-pbs is given on
+		// any line, before or after them, as sbatch then doesn't read them;
+		// and so are # PBS and #pbs, which sbatch doesn't read either.
+		`{"schedulerDirectives":"#PBS -q other\n#SBATCH --ignore-pbs"}`:       with(func(s *envSettings) { s.directives = append(s.directives, "--ignore-pbs") }),
+		`{"schedulerDirectives":"#SBATCH --ignore\n  #BSUB -q other"}`:        with(func(s *envSettings) { s.directives = append(s.directives, "--ignore") }),
+		`{"schedulerDirectives":"# PBS -q other\n#pbs -q other\n#bsub -q x"}`: defaults,
 		// #SLURM's lines are directives, as #SBATCH's; quotes and escapes
 		// are read as sbatch reads them, where what they give holds no
 		// whitespace, a # in quotes or after a backslash being none of a

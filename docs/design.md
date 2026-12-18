@@ -5639,7 +5639,14 @@ on spaces, can't carry; `control`, a control character; `long`, a line
 longer than a directive's 1 KiB; `syntax`, a quote that isn't ended, or
 an argument that starts with `:`, which `sbatch` refuses; and `hetjob`,
 a `hetjob` or `packjob`, which starts another component of a
-heterogeneous job. More directives than a member gives is
+heterogeneous job; and `pbs`, a `#PBS` or `#BSUB` line, as at its first
+byte, which `sbatch` reads as its own options in every release from
+21.08 to 24.11 (`xlate_batch_script`), after the `#SBATCH` ones, so that
+they win, as `#PBS -q` as the partition, and which Meridian, giving
+`sbatch` no script of the environment's, doesn't give it: such a line,
+or one after whitespace (`indented`), is refused, rather than dropped,
+but where a line gives `--ignore-pbs`, which keeps `sbatch` from reading
+them, and they are comments. More directives than a member gives is
 `member_setting_invalid`, of reason `many`. A line ended by `\r\n`, as a
 web form gives text, is read as one ended by `\n`, the `\r` being
 whitespace, though `sbatch` refuses a script of DOS line breaks: this is

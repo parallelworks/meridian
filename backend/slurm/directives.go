@@ -79,6 +79,9 @@ const (
 	refusedLong     = "long"
 	refusedSyntax   = "syntax"
 	refusedHetjob   = "hetjob"
+	// refusedPBS is a #PBS or #BSUB line of a scheduler environment's
+	// schedulerDirectives, which sbatch reads as its own options.
+	refusedPBS = "pbs"
 )
 
 var (

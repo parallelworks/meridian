@@ -340,7 +340,12 @@ var magicWords = []string{"#SBATCH", "#SLURM"}
 // are longer than a directive may be; syntax, a quote that isn't ended,
 // or an argument that starts with :, which sbatch refuses; hetjob, a
 // hetjob or packjob, which starts another component of a heterogeneous
-// job; and the reasons getopt_long gives (readArgs). Of more than
+// job; and the reasons getopt_long gives (readArgs). A #PBS or #BSUB
+// line, which sbatch reads as its own options (xlate_batch_script), but
+// where --ignore-pbs is given on any line, is scheduler_directive_refused,
+// of reason pbs, or of indented, after whitespace, rather than dropped, as
+// Meridian doesn't give sbatch the line: the first of them, once every
+// line is read, as only then is --ignore-pbs known. Of more than
 // maxSchedulerDirectives bytes, it is member_setting_invalid, of reason
 // long.
 //
@@ -357,10 +362,23 @@ func schedulerDirectives(member string, v any, invalid func(key, reason string) 
 		return nil, invalid(key, "long")
 	}
 	var out []directiveLine
+	// The first #PBS or #BSUB line, and why it is refused, which waits for
+	// every line: a --ignore-pbs on any of them keeps sbatch from reading
+	// such lines.
+	var wrapper, wrapperMagic, wrapperReason string
 	for line := range strings.Lines(text) {
 		line = strings.TrimSuffix(line, "\n")
 		trimmed := strings.TrimFunc(line, cSpace)
 		if trimmed == "" {
+			continue
+		}
+		if w := wrapperWord(trimmed); w != "" {
+			if wrapper == "" {
+				wrapper, wrapperMagic, wrapperReason = trimmed, w, refusedPBS
+				if !strings.HasPrefix(line, w) {
+					wrapperReason = refusedIndented
+				}
+			}
 			continue
 		}
 		magic, rest, found := "", "", false
@@ -402,7 +420,32 @@ func schedulerDirectives(member string, v any, invalid func(key, reason string) 
 		}
 		out = append(out, directiveLine{text: strings.Join(args, " "), said: said, args: opts})
 	}
+	ignored := slices.ContainsFunc(out, func(l directiveLine) bool {
+		return slices.ContainsFunc(l.args, func(a sbatchArg) bool { return a.name == "ignore-pbs" })
+	})
+	if wrapper != "" && !ignored {
+		return nil, refuseDirective(member, wrapper, wrapperMagic, wrapperReason)
+	}
 	return out, nil
+}
+
+// The magic words of the batch systems whose script's lines sbatch reads
+// as its own options, in every release from 21.08 to 24.11
+// (src/sbatch/xlate.c, xlate_batch_script), but where --ignore-pbs is
+// given: a line that starts with one, at its first byte, in this case, as
+// #PBS -q gpu, which sbatch reads as --partition=gpu, after the #SBATCH
+// lines, so that it wins.
+var wrapperWords = []string{"#PBS", "#BSUB"}
+
+// wrapperWord returns the magic word of wrapperWords that line, trimmed of
+// whitespace, starts with, or "".
+func wrapperWord(line string) string {
+	for _, w := range wrapperWords {
+		if strings.HasPrefix(line, w) {
+			return w
+		}
+	}
+	return ""
 }
 
 // cSpace reports whether r is whitespace as C's isspace says, in the C
