@@ -501,9 +501,12 @@ func TestDirectivesUnfolded(t *testing.T) {
 }
 
 // TestTasksPerNode checks the most tasks a node of a member's job runs,
-// as its directives set them, the last of each winning: --ntasks-per-node,
-// or --tasks-per-node; or else --ntasks over the nodes, rounded up; or
-// else none, for one.
+// as Slurm asks a node for their CPUs, as its directives set them, the
+// last of each winning: --ntasks-per-node, or --tasks-per-node, though
+// --ntasks is fewer, as Slurm 23.11 asks a node for all of them (its
+// MinCPUsNode, which TestLiveCPUsPerTask checks); one, of a job of one
+// task, or one that overcommits; or else --ntasks over the nodes, rounded
+// up; or else none, for one.
 func TestTasksPerNode(t *testing.T) {
 	t.Parallel()
 	for settings, want := range map[string]int{
@@ -517,6 +520,10 @@ func TestTasksPerNode(t *testing.T) {
 		`{"directives":["--ntasks-per-node=3","--ntasks=8"]}`:        3,
 		`{"nodes":2,"directives":["--tasks-per-node=2"]}`:            2,
 		`{"directives":["--ntasks-per-node=3 --ntasks-per-node=1"]}`: 1,
+		`{"directives":["--ntasks-per-node=4","--ntasks=2"]}`:        4,
+		`{"directives":["--ntasks-per-node=4","--ntasks=1"]}`:        1,
+		`{"directives":["--ntasks-per-node=4 --overcommit"]}`:        1,
+		`{"nodes":2,"directives":["-O","--ntasks=8"]}`:               1,
 	} {
 		got, err := new(Scheduler).Settings("m", jsontext.Value(settings))
 		if err != nil || got.TasksPerNode != want {

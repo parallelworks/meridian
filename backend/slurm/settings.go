@@ -119,17 +119,26 @@ func (*Scheduler) Settings(member string, raw jsontext.Value) (*batch.Settings, 
 	return s, nil
 }
 
-// tasksPerNode returns the most tasks a node of a job of s runs, as its
-// directives set them, the last of each winning: --ntasks-per-node, or
-// --tasks-per-node, its other name; or else --ntasks over the nodes,
-// rounded up, as some node runs at least as many as the others share, and
-// one where there are fewer tasks than nodes, which sbatch then gives the
-// job only as many of as it has tasks; or else 0, for one.
+// tasksPerNode returns the most tasks a node of a job of s runs, of
+// whose CPUs, cpus-per-task each, Slurm asks a node, as its directives
+// set them, the last of each winning, as slurmctld sizes a node's least
+// CPUs (pn_min_cpus, of _copy_job_desc_to_job_record, alike from 21.08 to
+// 24.11): --ntasks-per-node, or --tasks-per-node, its other name, though
+// --ntasks is fewer, as Slurm asks a node for all of them (TestLiveCPUsPerTask);
+// but one, where the job has one task, or overcommits, of which Slurm
+// asks a node for one task's CPUs; or else --ntasks over the nodes,
+// rounded up, as some node runs at least as many as the others share,
+// and one where there are fewer tasks than nodes, which sbatch then gives
+// the job only as many of as it has tasks; or else 0, for one.
 func tasksPerNode(s *batch.Settings) int {
-	perNode, ntasks := 0, 0
+	perNode, ntasks, overcommit := 0, 0, false
 	for _, d := range s.Directives {
 		for _, a := range d.Args {
 			name, value, _ := strings.Cut(a, "=")
+			if name == "--overcommit" {
+				overcommit = true
+				continue
+			}
 			n, err := strconv.Atoi(value)
 			if err != nil || n < 1 {
 				continue
@@ -142,7 +151,10 @@ func tasksPerNode(s *batch.Settings) int {
 			}
 		}
 	}
-	if perNode > 0 || ntasks == 0 {
+	switch {
+	case overcommit, perNode > 0 && ntasks == 1:
+		return 1
+	case perNode > 0 || ntasks == 0:
 		return perNode
 	}
 	nodes := max(s.Nodes, 1)

@@ -241,7 +241,8 @@ func TestLiveDirectives(t *testing.T) {
 // more than one node: four CPUs a task is resources_exceed_member of cpu,
 // as n1 says its CPUs, and two runs now, its job given CPUs/Task=2, as
 // scontrol shows it, on the short partition, whose time limit it exceeds,
-// so that it pends.
+// so that it pends. And that Slurm asks a node for --ntasks-per-node's
+// tasks, though --ntasks is fewer (MinCPUsNode), as Probe counts them.
 func TestLiveCPUsPerTask(t *testing.T) {
 	slurmtest.Required(t)
 	slurmtest.CancelJobs(t)
@@ -270,6 +271,33 @@ func TestLiveCPUsPerTask(t *testing.T) {
 	t.Cleanup(func() { _ = (&slurm.Scheduler{}).Cancel(context.WithoutCancel(t.Context()), id) })
 	if job := slurmtest.Scontrol(t, "--oneliner", "show", "job", id); !strings.Contains(job, " CPUs/Task=2 ") {
 		t.Errorf("the job's CPUs of a task: %s", job)
+	}
+
+	// Slurm asks a node for --ntasks-per-node's tasks, though --ntasks is
+	// fewer, but of a job of one task: four CPUs of a node of two, which
+	// Probe refuses, and one.
+	tasks := `,"cpus-per-task":1,"directives":["--ntasks=2","--ntasks-per-node=4"]`
+	fit, err = liveDriver(t).Probe(t.Context(), liveMember(tasks), backend.Demand{TimeoutSeconds: 60})
+	if err != nil || fit.Problem == nil {
+		t.Fatalf("four tasks of a node of two CPUs: %+v, %v", fit, err)
+	}
+	if got := kindtest.Want(t, fit.Problem, problems.ResourcesExceedMember); got.Params["asks"] != int64(4000) {
+		t.Errorf("four tasks of a node of two CPUs: %v", got.Params)
+	}
+	if fit, err := liveDriver(t).Probe(t.Context(), liveMember(`,"cpus-per-task":1,"directives":["--ntasks=1","--ntasks-per-node=4"]`), backend.Demand{TimeoutSeconds: 60}); err != nil || fit.Problem != nil {
+		t.Errorf("one task of four a node: %+v, %v", fit, err)
+	}
+	m = &backend.Member{Name: "m", Backend: "slurm", Settings: jsontext.Value(`{"partition":"short"` + tasks + `}`)}
+	p, err = d.Place(t.Context(), m, backend.PlaceRequest{
+		Attempt: "a2", BootstrapToken: "the-token", TimeoutSeconds: 600, Coordinator: backend.Endpoint{Address: "/run/c.sock"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, id, _ = strings.Cut(p.ID, "/")
+	t.Cleanup(func() { _ = (&slurm.Scheduler{}).Cancel(context.WithoutCancel(t.Context()), id) })
+	if job := slurmtest.Scontrol(t, "--oneliner", "show", "job", id); !strings.Contains(job, " MinCPUsNode=4 ") || !strings.Contains(job, " NumTasks=2 ") {
+		t.Errorf("Slurm's CPUs of a node of the job of --ntasks=2 --ntasks-per-node=4: %s", job)
 	}
 }
 
